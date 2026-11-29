@@ -49,11 +49,30 @@ IOHIDManagerRef AllocateHIDManager()
     gHIDManagerRef = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDManagerOptionNone);
     if (!gHIDManagerRef) return NULL;
 
-    IOHIDManagerSetDeviceMatching(gHIDManagerRef, NULL);
-    // Preserve the original FreeTheWheel behaviour: on this HID stack,
-    // manager seize may report exclusive access even though the original
-    // per-device enumeration/configuration path can still work.
-    gHIDManagerOpenResult = IOHIDManagerOpen(gHIDManagerRef, kIOHIDOptionsTypeSeizeDevice);
+    // FreeTheWheel only configures Logitech wheels. Do not match every HID
+    // device: globally seizing the keyboard can disable Apple Magic Keyboard
+    // features such as Touch ID for the lifetime of this process.
+    int vendorID = 0x046d;
+    CFNumberRef vendorNumber = CFNumberCreate(
+        kCFAllocatorDefault, kCFNumberIntType, &vendorID);
+    CFMutableDictionaryRef matching = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
+    if (!vendorNumber || !matching) {
+        if (vendorNumber) CFRelease(vendorNumber);
+        if (matching) CFRelease(matching);
+        CFRelease(gHIDManagerRef);
+        gHIDManagerRef = NULL;
+        return NULL;
+    }
+    CFDictionarySetValue(matching, CFSTR(kIOHIDVendorIDKey), vendorNumber);
+    IOHIDManagerSetDeviceMatching(gHIDManagerRef, matching);
+    CFRelease(matching);
+    CFRelease(vendorNumber);
+
+    // Keep the manager passive. Exclusive access is requested only briefly
+    // by OpenDevice() for the specific Logitech wheel being configured.
+    gHIDManagerOpenResult = IOHIDManagerOpen(gHIDManagerRef, kIOHIDOptionsTypeNone);
     gHIDManagerOpen = (gHIDManagerOpenResult == kIOReturnSuccess);
     if (!gHIDManagerOpen) {
         printf("Warning: IOHIDManagerOpen returned (%x); continuing with device enumeration.\n",
