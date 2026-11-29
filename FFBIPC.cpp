@@ -148,24 +148,28 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     previousSteering = filteredSteering;
     previousTelemetryTime = now;
 
-    // Keep a small steering resistance at standstill, then increase it
-    // progressively with road speed instead of reaching full gain at 8 m/s.
+    // No centering force while stopped. Ramp it in smoothly above 0.5 m/s
+    // so parking manoeuvres stay light without making road-speed centering weak.
     const double speed = std::fabs(sample.speedMps);
-    const double speedGain = std::clamp(
-        0.12 + 0.60 * (1.0 - std::exp(-speed / 10.0)), 0.12, 0.72);
+    const double speedGain = speed <= 0.5
+        ? 0.0
+        : 0.82 * (1.0 - std::exp(-(speed - 0.5) / 8.0));
 
-    // Smooth, moderate centering: retain the compensated deadband and light
-    // rate damping, while avoiding saturation during ordinary steering.
+    // Progressive spring: the sub-linear curve builds useful force at small
+    // steering angles, while the 64-unit output range remains available for
+    // larger turns. Do not mix steering-rate noise into the spring near centre.
     constexpr double steeringDeadband = 0.005;
     const double steeringMagnitude =
         std::max(0.0, std::fabs(filteredSteering) - steeringDeadband);
     const double effectiveSteering = std::copysign(
         steeringMagnitude / (1.0 - steeringDeadband), filteredSteering);
     const double shapedSteering = std::copysign(
-        std::pow(std::fabs(effectiveSteering), 0.90), effectiveSteering);
-    const double centering = -1.65 * shapedSteering;
-    const double target = std::clamp(
-        speedGain * (centering - 0.015 * steeringRate), -1.0, 1.0);
+        std::pow(std::fabs(effectiveSteering), 0.80), effectiveSteering);
+    const double centering = -2.80 * shapedSteering;
+    double target = std::clamp(speedGain * centering, -1.0, 1.0);
+
+    // Ignore sub-unit target noise instead of continually nudging the wheel.
+    if (std::fabs(target) < 0.012) target = 0.0;
 
     const double maxStep = 3.2 * dt; // 3.2 normalized units per second.
     const double slewed = filteredForce +
