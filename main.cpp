@@ -22,7 +22,67 @@
 
 
 #include <iostream>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <cerrno>
 #include "WheelSupports.h"
+
+extern char **environ;
+
+// Reconnect only the configured Magic Trackpad; do not touch other Bluetooth devices.
+static constexpr const char *kMagicTrackpadAddress = "00-81-2a-f1-49-e8";
+
+static bool RunBlueutil(const char *path, const char *operation)
+{
+    pid_t child = 0;
+    char *const arguments[] = {
+        const_cast<char *>(path),
+        const_cast<char *>(operation),
+        const_cast<char *>(kMagicTrackpadAddress),
+        nullptr
+    };
+    const int spawnResult = posix_spawn(&child, path, nullptr, nullptr, arguments, environ);
+    if (spawnResult != 0) {
+        fprintf(stderr, "Warning: could not start blueutil (%d).\\n", spawnResult);
+        return false;
+    }
+    int status = 0;
+    pid_t waited;
+    do { waited = waitpid(child, &status, 0); }
+    while (waited < 0 && errno == EINTR);
+    return waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static void ReconnectMagicTrackpad()
+{
+    const char *candidates[] = {
+        "/opt/homebrew/bin/blueutil",
+        "/usr/local/bin/blueutil"
+    };
+    const char *blueutilPath = nullptr;
+    for (const char *candidate : candidates) {
+        if (access(candidate, X_OK) == 0) {
+            blueutilPath = candidate;
+            break;
+        }
+    }
+    if (!blueutilPath) {
+        fprintf(stderr, "Notice: blueutil not found; skipping Magic Trackpad reconnection.\\n");
+        return;
+    }
+    printf("Reconnecting the configured Magic Trackpad only...\\n");
+    if (!RunBlueutil(blueutilPath, "--disconnect")) {
+        fprintf(stderr, "Warning: Magic Trackpad disconnect failed; reconnect was not attempted.\\n");
+        return;
+    }
+    sleep(1);
+    if (RunBlueutil(blueutilPath, "--connect")) {
+        printf("Magic Trackpad reconnected; other Bluetooth devices were not changed.\\n");
+    } else {
+        fprintf(stderr, "Warning: Magic Trackpad reconnect failed. Reconnect it in Bluetooth settings.\\n");
+    }
+}
 
 int main(int argc, const char * argv[])
 {
@@ -68,6 +128,7 @@ int main(int argc, const char * argv[])
 			break;
 	}
 	ConfigAllDevices(configMode);
+    if (configMode == DeviceModeFull) ReconnectMagicTrackpad();
 	printf("\nDone.\n");
     printf("FreeTheWheel is running. Press ENTER to exit.\n");
 	getchar();
