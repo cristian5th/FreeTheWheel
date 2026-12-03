@@ -1,35 +1,54 @@
-Free The Wheel for OS X
-============
+# FreeTheWheel for macOS
 
-I slightly modified it to run on my M1 Macbook pro, it's pure disgusting bruteforce but it works...  
+A macOS and Apple Silicon adaptation of [Feral Interactive's FreeTheWheel](http://support.feralinteractive.com/en/faqs/free_the_wheel/), based on [jackhumbert's fork](https://github.com/jackhumbert/FreeTheWheel).
 
-Logitech driving wheel enabler based on [Feral Interactive's FreeTheWheel](http://support.feralinteractive.com/en/faqs/free_the_wheel/)
+## Supported wheels
 
-## OS X Catalina
+- Logitech G27
+- Logitech Driving Force GT (DFGT)
 
-This is a fork of [jackhumbert's FreeTheWheel](https://github.com/jackhumbert/FreeTheWheel).
-I just made it to work on OS X Catalina. As far is I know, it works for the following wheels. Please let me know if your wheel works!
+The DFGT native-mode support provides 900° steering rotation, wheel buttons, and pedal input.
 
-* G27
-* Driving Force GT
+## Requirements
 
-## Features for the G27
+- macOS with the Xcode command-line tools (C++ compiler and Make).
+- A supported Logitech wheel.
+- Homebrew `blueutil` is optional and is used only for the configured Magic Trackpad recovery.
 
-* Full 900˚ Rotation
-* Force Feedback with the [LogitechForceFeedback.kext](http://faq.iracing.com/article.php?id=209)
-* 3 Buttons enabled on the wheel
-* More?
+Install the optional Bluetooth utility with:
 
-## What it's missing
+```sh
+brew install blueutil
+```
 
-* Clutch support
-* All 6 buttons on the wheel
-* Shifter support?
+## Build
 
-## How to use it
+```sh
+make
+```
 
-Run `./FreeTheWheel` (or double-click it) once you've plugged in your wheel. You'll need to run it every time you restart/plug it in.
+## Run
 
-## How to compile
+Connect the wheel, then run:
 
-Assuming you have a development environment, run `make`
+```sh
+./FreeTheWheel
+```
+
+Leave FreeTheWheel running while using the wheel. The process keeps the HID session active so games continue receiving steering, button, and pedal input. Press ENTER to exit.
+
+Run the program again after restarting macOS or reconnecting the wheel. On some systems, if the first launch does not retain the native wheel interface, quit and launch it once more.
+
+## Bluetooth Magic Trackpad recovery
+
+On systems where starting FreeTheWheel makes the configured Magic Trackpad unresponsive, the program can disconnect and reconnect that one configured Trackpad. It searches for `blueutil` at `/opt/homebrew/bin/blueutil` and `/usr/local/bin/blueutil`.
+
+This is deliberately limited to the Bluetooth address configured in `main.cpp`. It does not reconnect other mice or trackpads and does not intentionally disconnect or modify the Magic Keyboard. If `blueutil` is missing, this optional step is skipped.
+
+## Force feedback
+
+Experimental ETS2/ATS telemetry-driven force feedback is under development on a separate development branch. It is not part of the stable `master` build and should not be considered a validated release feature.
+
+## Credits
+
+Based on Feral Interactive's FreeTheWheel and jackhumbert's FreeTheWheel.
