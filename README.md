@@ -13,13 +13,6 @@ The DFGT native-mode support provides 900° steering rotation, wheel buttons, an
 
 - macOS with the Xcode command-line tools (C++ compiler and Make).
 - A supported Logitech wheel.
-- Homebrew `blueutil` is optional and is used only for the configured Magic Trackpad recovery.
-
-Install the optional Bluetooth utility with:
-
-```sh
-brew install blueutil
-```
 
 ## Build
 
