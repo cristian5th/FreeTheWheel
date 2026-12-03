@@ -69,6 +69,12 @@ int main(int argc, const char * argv[])
 	}
 	ConfigAllDevices(configMode);
 	printf("\nDone.\n");
+
+    // Keep the HID session alive so games continue receiving wheel input.
+    if (configMode == DeviceModeFull) {
+        printf("FreeTheWheel is running. Press ENTER to exit.\n");
+        getchar();
+    }
     return 0;
 }
 
