@@ -32,10 +32,34 @@ void SetApplierFunctionCopyToCFArray(const void *value, void *context)
 //-----------------------------------------------------------------------------
 IOHIDManagerRef AllocateHIDManager()
 {
-	IOHIDManagerRef managerRef = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDManagerOptionNone);
-	IOHIDManagerSetDeviceMatching(managerRef, NULL);
-	IOHIDManagerOpen(managerRef, kIOHIDOptionsTypeSeizeDevice);
-	return managerRef;
+    IOHIDManagerRef managerRef = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDManagerOptionNone);
+    if (!managerRef) return NULL;
+
+    // FreeTheWheel only configures Logitech wheels. Avoid matching and
+    // seizing every HID device, which can interfere with Apple keyboard
+    // features such as Touch ID.
+    int vendorID = 0x046d;
+    CFNumberRef vendorNumber = CFNumberCreate(
+        kCFAllocatorDefault, kCFNumberIntType, &vendorID);
+    CFMutableDictionaryRef matching = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
+    if (!vendorNumber || !matching) {
+        if (vendorNumber) CFRelease(vendorNumber);
+        if (matching) CFRelease(matching);
+        CFRelease(managerRef);
+        return NULL;
+    }
+
+    CFDictionarySetValue(matching, CFSTR(kIOHIDVendorIDKey), vendorNumber);
+    IOHIDManagerSetDeviceMatching(managerRef, matching);
+    CFRelease(matching);
+    CFRelease(vendorNumber);
+
+    // Keep manager access passive; OpenDevice() seizes only the target wheel
+    // briefly while sending its native-mode configuration reports.
+    IOHIDManagerOpen(managerRef, kIOHIDOptionsTypeNone);
+    return managerRef;
 }
 
 
