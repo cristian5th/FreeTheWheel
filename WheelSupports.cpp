@@ -32,10 +32,38 @@ void SetApplierFunctionCopyToCFArray(const void *value, void *context)
 //-----------------------------------------------------------------------------
 IOHIDManagerRef AllocateHIDManager()
 {
-	IOHIDManagerRef managerRef = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDManagerOptionNone);
-	IOHIDManagerSetDeviceMatching(managerRef, NULL);
-	IOHIDManagerOpen(managerRef, kIOHIDOptionsTypeSeizeDevice);
-	return managerRef;
+    // Match Logitech devices only. Never seize every HID device: doing so
+    // can disable Apple Magic Trackpad input and Magic Keyboard Touch ID.
+    IOHIDManagerRef managerRef =
+        IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDManagerOptionNone);
+    if (!managerRef) return NULL;
+
+    int vendorID = 0x046d;
+    CFNumberRef vendorNumber = CFNumberCreate(
+        kCFAllocatorDefault, kCFNumberIntType, &vendorID);
+    CFMutableDictionaryRef matching = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
+    if (!vendorNumber || !matching) {
+        if (vendorNumber) CFRelease(vendorNumber);
+        if (matching) CFRelease(matching);
+        CFRelease(managerRef);
+        return NULL;
+    }
+
+    CFDictionarySetValue(matching, CFSTR(kIOHIDVendorIDKey), vendorNumber);
+    IOHIDManagerSetDeviceMatching(managerRef, matching);
+    CFRelease(matching);
+    CFRelease(vendorNumber);
+
+    // Keep discovery passive. OpenDevice() still requests exclusive access
+    // briefly for the Logitech wheel when sending its configuration reports.
+    IOReturn result = IOHIDManagerOpen(managerRef, kIOHIDOptionsTypeNone);
+    if (result != kIOReturnSuccess) {
+        printf("Warning: IOHIDManagerOpen returned (%x).\\n",
+               (unsigned int)result);
+    }
+    return managerRef;
 }
 
 
