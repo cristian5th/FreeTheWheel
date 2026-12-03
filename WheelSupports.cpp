@@ -56,9 +56,9 @@ IOHIDManagerRef AllocateHIDManager()
     CFRelease(matching);
     CFRelease(vendorNumber);
 
-    // Keep discovery passive. OpenDevice() still requests exclusive access
-    // briefly for the Logitech wheel when sending its configuration reports.
-    IOReturn result = IOHIDManagerOpen(managerRef, kIOHIDOptionsTypeNone);
+    // Seize only Logitech HID devices so FreeTheWheel receives wheel input.
+    // The vendor filter above prevents touching Apple Trackpad/Keyboard devices.
+    IOReturn result = IOHIDManagerOpen(managerRef, kIOHIDOptionsTypeSeizeDevice);
     if (result != kIOReturnSuccess) {
         printf("Warning: IOHIDManagerOpen returned (%x).\\n",
                (unsigned int)result);
