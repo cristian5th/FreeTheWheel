@@ -9,7 +9,19 @@
 #include <unistd.h>
 #include <CoreFoundation/CFString.h>
 #include <string>
+#include <cstdlib>
 #include "WheelSupports.h"
+
+// Keep the configuration manager and native DFGT references alive for the process lifetime.
+// The discovery manager is separate and opens shared, so it cannot seize the working input path.
+static IOHIDManagerRef gHIDManagerRef = NULL;
+static IOHIDManagerRef gNativeDFGTDiscoveryManager = NULL;
+static IOHIDDeviceRef gNativeDFGTDevice = NULL;
+static bool gHIDManagerOpen = false;
+static IOReturn gHIDManagerOpenResult = kIOReturnNotReady;
+static IOReturn gNativeDFGTDiscoveryOpenResult = kIOReturnNotReady;
+static bool gNativeDFGTDeviceOpen = false;
+
 
 //=============================================================================
 // Mode strings
@@ -32,34 +44,180 @@ void SetApplierFunctionCopyToCFArray(const void *value, void *context)
 //-----------------------------------------------------------------------------
 IOHIDManagerRef AllocateHIDManager()
 {
-    IOHIDManagerRef managerRef = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDManagerOptionNone);
-    if (!managerRef) return NULL;
+    if (gHIDManagerRef) return gHIDManagerRef;
 
-    // FreeTheWheel only configures Logitech wheels. Avoid matching and
-    // seizing every HID device, which can interfere with Apple keyboard
-    // features such as Touch ID.
-    int vendorID = 0x046d;
-    CFNumberRef vendorNumber = CFNumberCreate(
-        kCFAllocatorDefault, kCFNumberIntType, &vendorID);
-    CFMutableDictionaryRef matching = CFDictionaryCreateMutable(
-        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
-        &kCFTypeDictionaryValueCallBacks);
-    if (!vendorNumber || !matching) {
-        if (vendorNumber) CFRelease(vendorNumber);
-        if (matching) CFRelease(matching);
-        CFRelease(managerRef);
-        return NULL;
+    gHIDManagerRef = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDManagerOptionNone);
+    if (!gHIDManagerRef) return NULL;
+
+    IOHIDManagerSetDeviceMatching(gHIDManagerRef, NULL);
+    // Preserve the original FreeTheWheel behaviour: on this HID stack,
+    // manager seize may report exclusive access even though the original
+    // per-device enumeration/configuration path can still work.
+    gHIDManagerOpenResult = IOHIDManagerOpen(gHIDManagerRef, kIOHIDOptionsTypeSeizeDevice);
+    gHIDManagerOpen = (gHIDManagerOpenResult == kIOReturnSuccess);
+    if (!gHIDManagerOpen) {
+        printf("Warning: IOHIDManagerOpen returned (%x); continuing with device enumeration.\n",
+               (unsigned int)gHIDManagerOpenResult);
+    }
+    return gHIDManagerRef;
+}
+
+static void NativeDFGTDeviceMatched(void *, IOReturn result, void *,
+                                    IOHIDDeviceRef device)
+{
+    if (result != kIOReturnSuccess || !device || gNativeDFGTDevice) return;
+
+    UInt32 vendor = GetPropertyNumber(device, CFSTR(kIOHIDVendorIDKey));
+    UInt32 product = GetPropertyNumber(device, CFSTR(kIOHIDProductIDKey));
+    if (vendor == 0x046d && product == 0xc29a) {
+        gNativeDFGTDevice = (IOHIDDeviceRef)CFRetain(device);
+    }
+}
+
+static void RetainNativeDFGTIfPresent()
+{
+    if (gNativeDFGTDevice) return;
+
+    // The original configuration manager may still hold the pre-re-enumeration
+    // C294 device list. Discover C29A with a fresh, non-seizing manager instead.
+    if (!gNativeDFGTDiscoveryManager) {
+        gNativeDFGTDiscoveryManager =
+            IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDManagerOptionNone);
+        if (!gNativeDFGTDiscoveryManager) {
+            printf("Warning: could not create native DFGT discovery manager.\n");
+            return;
+        }
+
+        int vendorID = 0x046d;
+        int productID = 0xc29a;
+        CFNumberRef vendorNumber = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &vendorID);
+        CFNumberRef productNumber = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &productID);
+        CFMutableDictionaryRef matching = CFDictionaryCreateMutable(
+            kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
+            &kCFTypeDictionaryValueCallBacks);
+        if (!vendorNumber || !productNumber || !matching) {
+            if (vendorNumber) CFRelease(vendorNumber);
+            if (productNumber) CFRelease(productNumber);
+            if (matching) CFRelease(matching);
+            printf("Warning: could not create native DFGT matching dictionary.\n");
+            return;
+        }
+
+        CFDictionarySetValue(matching, CFSTR(kIOHIDVendorIDKey), vendorNumber);
+        CFDictionarySetValue(matching, CFSTR(kIOHIDProductIDKey), productNumber);
+        IOHIDManagerSetDeviceMatching(gNativeDFGTDiscoveryManager, matching);
+        CFRelease(matching);
+        CFRelease(vendorNumber);
+        CFRelease(productNumber);
+
+        // Register and schedule before opening so macOS can deliver the
+        // matching callback when the wheel reappears as native PID C29A.
+        IOHIDManagerRegisterDeviceMatchingCallback(
+            gNativeDFGTDiscoveryManager, NativeDFGTDeviceMatched, nullptr);
+        IOHIDManagerScheduleWithRunLoop(
+            gNativeDFGTDiscoveryManager, CFRunLoopGetCurrent(),
+            kCFRunLoopDefaultMode);
+
+        gNativeDFGTDiscoveryOpenResult =
+            IOHIDManagerOpen(gNativeDFGTDiscoveryManager, kIOHIDOptionsTypeNone);
+        if (gNativeDFGTDiscoveryOpenResult != kIOReturnSuccess) {
+            printf("Warning: shared DFGT discovery manager open returned (%x).\n",
+                   (unsigned int)gNativeDFGTDiscoveryOpenResult);
+            IOHIDManagerUnscheduleFromRunLoop(
+                gNativeDFGTDiscoveryManager, CFRunLoopGetCurrent(),
+                kCFRunLoopDefaultMode);
+            return;
+        }
+        printf("Opened scheduled shared DFGT discovery manager.\n");
     }
 
-    CFDictionarySetValue(matching, CFSTR(kIOHIDVendorIDKey), vendorNumber);
-    IOHIDManagerSetDeviceMatching(managerRef, matching);
-    CFRelease(matching);
-    CFRelease(vendorNumber);
+    // Allow up to 10 seconds for macOS to publish the re-enumerated C29A.
+    // Run the current loop so IOHIDManager's device-matching callback executes.
+    for (int attempt = 0; attempt < 100 && !gNativeDFGTDevice; ++attempt) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, true);
 
-    // Keep manager access passive; OpenDevice() seizes only the target wheel
-    // briefly while sending its native-mode configuration reports.
-    IOHIDManagerOpen(managerRef, kIOHIDOptionsTypeNone);
-    return managerRef;
+        // Snapshot fallback in case the device was enumerated before callback
+        // delivery was serviced.
+        CFSetRef devices = IOHIDManagerCopyDevices(gNativeDFGTDiscoveryManager);
+        if (devices) {
+            CFIndex count = CFSetGetCount(devices);
+            const void **values = (const void **)calloc((size_t)count, sizeof(void *));
+            if (values) {
+                CFSetGetValues(devices, values);
+                for (CFIndex i = 0; i < count; ++i) {
+                    IOHIDDeviceRef device = (IOHIDDeviceRef)values[i];
+                    UInt32 vendor = GetPropertyNumber(device, CFSTR(kIOHIDVendorIDKey));
+                    UInt32 product = GetPropertyNumber(device, CFSTR(kIOHIDProductIDKey));
+                    if (vendor == 0x046d && product == 0xc29a) {
+                        gNativeDFGTDevice = (IOHIDDeviceRef)CFRetain(device);
+                        break;
+                    }
+                }
+                free(values);
+            }
+            CFRelease(devices);
+        }
+    }
+
+    if (gNativeDFGTDevice)
+        printf("Retained native Logitech DFGT HID reference (VID 046D, PID C29A).\n");
+    else
+        printf("Warning: native DFGT HID reference was not retained after 10 seconds.\n");
+}
+bool IsNativeDFGTAvailable()
+{
+    return gNativeDFGTDevice != NULL;
+}
+
+bool IsHIDManagerOpen()
+{
+    return gHIDManagerOpen;
+}
+
+IOReturn HIDManagerOpenResult()
+{
+    return gHIDManagerOpenResult;
+}
+
+bool IsNativeDFGTDeviceOpen()
+{
+    return gNativeDFGTDeviceOpen;
+}
+
+IOReturn OpenNativeDFGTDevice()
+{
+    if (!gNativeDFGTDevice) return kIOReturnNoDevice;
+    if (gNativeDFGTDeviceOpen) return kIOReturnSuccess;
+    return OpenDevice(gNativeDFGTDevice);
+}
+
+IOReturn OpenNativeDFGTDeviceShared()
+{
+    if (!gNativeDFGTDevice) return kIOReturnNoDevice;
+    if (gNativeDFGTDeviceOpen) return kIOReturnSuccess;
+
+    // Shared open keeps the system's normal HID input path available.
+    IOReturn result = IOHIDDeviceOpen(gNativeDFGTDevice, kIOHIDOptionsTypeNone);
+    if (result == kIOReturnSuccess) gNativeDFGTDeviceOpen = true;
+    return result;
+}
+
+IOReturn SendNativeDFGTOutputReport(const UInt8 *report, CFIndex length)
+{
+    if (!gNativeDFGTDevice || !report) return kIOReturnBadArgument;
+    if (!gNativeDFGTDeviceOpen) return kIOReturnNotReady;
+    if (length != 7) return kIOReturnBadArgument;
+
+    // Native DFGT C29A exposes a seven-byte output report without a Report ID.
+    return IOHIDDeviceSetReport(gNativeDFGTDevice, kIOHIDReportTypeOutput,
+                                0, report, length);
+}
+
+IOReturn CloseNativeDFGTDevice()
+{
+    if (!gNativeDFGTDevice) return kIOReturnNoDevice;
+    if (!gNativeDFGTDeviceOpen) return kIOReturnSuccess;
+    return CloseDevice(gNativeDFGTDevice);
 }
 
 
@@ -79,7 +237,12 @@ bool ConfigAllDevices(const DeviceMode mode)
 
         // Obtain a copy of the list of connected devices
         IOHIDManagerRef managerRef = AllocateHIDManager();
+        if (!managerRef) return false;
         CFSetRef deviceCFSetRef = IOHIDManagerCopyDevices(managerRef);
+        if (!deviceCFSetRef) {
+            usleep(100000);
+            continue;
+        }
 
         CFIndex count = CFSetGetCount(deviceCFSetRef);
         CFArrayRef devCFArrayRef = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
@@ -101,6 +264,8 @@ bool ConfigAllDevices(const DeviceMode mode)
         CFRelease(devCFArrayRef);
         CFRelease(deviceCFSetRef);
     }
+
+    if (mode == DeviceModeFull && changed) RetainNativeDFGTIfPresent();
 
     printf("Succeeded after %i tries.", tryCount);
 
@@ -150,32 +315,35 @@ bool ConfigDevice(IOHIDDeviceRef hidDevice, DeviceID deviceID, const DeviceMode 
 //-----------------------------------------------------------------------------
 IOReturn OpenDevice(IOHIDDeviceRef hidDevice)
 {
-	IOReturn result = IOHIDDeviceOpen(hidDevice, kIOHIDOptionsTypeSeizeDevice);
-        std::string msg = "";
-        
-        switch(result) {
-        case kIOReturnError: msg = "general error"; break;
-        case kIOReturnNoMemory: msg = "can't allocate memory"; break;
-        case kIOReturnNoResources: msg = "resource shortage"; break;
-        case kIOReturnIPCError: msg = "error during IPC"; break;
-        case kIOReturnNoDevice: msg = "no such device"; break;
-        case kIOReturnNotPrivileged: msg = "privilege violation"; break;
-        case kIOReturnBadArgument: msg = "invalid argument"; break;
-        case kIOReturnLockedRead: msg = "device read locked"; break;
-        case kIOReturnLockedWrite: msg = "device write locked"; break;
-        //case kIOReturnExclusiveAccess: msg = "exclusive access and device already open"; break; // Common error on macOS Catalina with DFGT
-        case kIOReturnBadMessageID: msg = "sent/received messages had different msg_id"; break;
-        case kIOReturnUnsupported: msg = "unsupported function"; break;
-        case kIOReturnVMError: msg = "misc. VM failure"; break;
-        }
+    if (!hidDevice) return kIOReturnBadArgument;
 
-        if(msg != "") {
-          printf("Error: OpenDevice failed - %s - (%x)\n", msg.c_str(), result);
-          return result;
-
+    IOReturn result = IOHIDDeviceOpen(hidDevice, kIOHIDOptionsTypeSeizeDevice);
+    if (result != kIOReturnSuccess) {
+        const char *reason = "IOKit error";
+        switch (result) {
+            case kIOReturnError: reason = "general error"; break;
+            case kIOReturnNoMemory: reason = "can't allocate memory"; break;
+            case kIOReturnNoResources: reason = "resource shortage"; break;
+            case kIOReturnIPCError: reason = "error during IPC"; break;
+            case kIOReturnNoDevice: reason = "no such device"; break;
+            case kIOReturnNotPrivileged: reason = "privilege violation"; break;
+            case kIOReturnBadArgument: reason = "invalid argument"; break;
+            case kIOReturnLockedRead: reason = "device read locked"; break;
+            case kIOReturnLockedWrite: reason = "device write locked"; break;
+            case kIOReturnExclusiveAccess: reason = "exclusive access"; break;
+            case kIOReturnBadMessageID: reason = "bad message ID"; break;
+            case kIOReturnUnsupported: reason = "unsupported function"; break;
+            case kIOReturnVMError: reason = "VM failure"; break;
         }
-        return kIOReturnSuccess;
+        printf("Error: OpenDevice failed - %s - (%x)\n", reason, (unsigned int)result);
+        return result;
+    }
+
+    if (hidDevice == gNativeDFGTDevice) gNativeDFGTDeviceOpen = true;
+    return kIOReturnSuccess;
 }
+
+
 
 
 
@@ -184,8 +352,14 @@ IOReturn OpenDevice(IOHIDDeviceRef hidDevice)
 //-----------------------------------------------------------------------------
 IOReturn CloseDevice(IOHIDDeviceRef hidDevice)
 {
-	return IOHIDDeviceClose(hidDevice, 0);
+    if (!hidDevice) return kIOReturnBadArgument;
+    IOReturn result = IOHIDDeviceClose(hidDevice, 0);
+    if (result == kIOReturnSuccess && hidDevice == gNativeDFGTDevice)
+        gNativeDFGTDeviceOpen = false;
+    return result;
 }
+
+
 
 
 

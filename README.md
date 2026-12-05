@@ -1,47 +1,71 @@
 # FreeTheWheel for macOS
 
-A macOS and Apple Silicon adaptation of [Feral Interactive's FreeTheWheel](http://support.feralinteractive.com/en/faqs/free_the_wheel/), based on [jackhumbert's fork](https://github.com/jackhumbert/FreeTheWheel).
+A modified version of FreeTheWheel adapted to work on Apple Silicon Macs, including M1-based systems.
 
-## Supported wheels
+Logitech steering wheel enabler based on [Feral Interactive's FreeTheWheel](http://support.feralinteractive.com/en/faqs/free_the_wheel/).
+
+## macOS Catalina and later
+
+This is a fork of [jackhumbert's FreeTheWheel](https://github.com/jackhumbert/FreeTheWheel), modified to work on newer versions of macOS and Apple Silicon.
+
+The following steering wheels are supported:
 
 - Logitech G27
 - Logitech Driving Force GT (DFGT)
 
-The DFGT native-mode support provides 900° steering rotation, wheel buttons, and pedal input.
+## Features for the Logitech Driving Force GT
 
-## Requirements
+- Full 900° steering rotation.
+- All steering wheel buttons enabled and working.
+- Steering wheel buttons and pedal commands are passed through to the game while FreeTheWheel is running.
 
-- macOS with the Xcode command-line tools (C++ compiler and Make).
-- A supported Logitech wheel.
+## Important: FreeTheWheel must remain running
 
-## Build
+**Do not close FreeTheWheel after launching it.**
+
+FreeTheWheel must remain running in the background throughout the gaming session. If the process is terminated, the game will no longer receive the steering wheel commands.
+
+The executable waits for you to press ENTER before exiting.
+
+## Bluetooth Magic Trackpad reconnection
+
+Starting FreeTheWheel can make the configured Bluetooth pointing device temporarily unresponsive on some macOS systems. To recover it, FreeTheWheel automatically disconnects and reconnects **only the configured Apple Magic Trackpad** after detecting the native Logitech Driving Force GT.
+
+**Requirement: `blueutil` must be installed for automatic Trackpad reconnection to work.** Install it with Homebrew:
 
 ```sh
-make
+brew install blueutil
 ```
 
-## Run
+FreeTheWheel looks for `blueutil` at `/opt/homebrew/bin/blueutil` or `/usr/local/bin/blueutil`. If it is not installed, or is not found at either location, the Trackpad reconnection is skipped; wheel setup and the FFB service can still continue.
 
-Connect the wheel, then run:
+**Important limitation:** this feature is configured specifically for one Apple Magic Trackpad Bluetooth address (set in `main.cpp`). It is not a general Bluetooth mouse/trackpad recovery feature and will not reconnect other pointing devices. The Magic Keyboard and other Bluetooth devices are not intentionally disconnected or modified. Anyone using a different Trackpad must replace the configured address in `main.cpp`.
 
-```sh
-./FreeTheWheel
-```
+## How to use it
 
-Leave FreeTheWheel running while using the wheel. The process keeps the HID session active so games continue receiving steering, button, and pedal input. Press ENTER to exit.
+1. Connect the Logitech steering wheel.
+2. Run `./FreeTheWheel` (or double-click the executable).
+3. Allow the configured Magic Trackpad reconnection to complete, if enabled and blueutil is installed.
+4. Leave FreeTheWheel running.
+5. Start your game.
 
-Run the program again after restarting macOS or reconnecting the wheel. On some systems, if the first launch does not retain the native wheel interface, quit and launch it once more.
+You must repeat this procedure whenever you restart your Mac or reconnect the steering wheel.
 
-## Bluetooth Magic Trackpad recovery
+## How to compile
 
-On systems where starting FreeTheWheel makes the configured Magic Trackpad unresponsive, the program can disconnect and reconnect that one configured Trackpad. It searches for `blueutil` at `/opt/homebrew/bin/blueutil` and `/usr/local/bin/blueutil`.
-
-This is deliberately limited to the Bluetooth address configured in `main.cpp`. It does not reconnect other mice or trackpads and does not intentionally disconnect or modify the Magic Keyboard. If `blueutil` is missing, this optional step is skipped.
-
-## Force feedback
-
-Experimental ETS2/ATS telemetry-driven force feedback is under development on a separate development branch. It is not part of the stable `master` build and should not be considered a validated release feature.
+Assuming you have a development environment installed, run `make`.
 
 ## Credits
 
-Based on Feral Interactive's FreeTheWheel and jackhumbert's FreeTheWheel.
+Based on [Feral Interactive's FreeTheWheel](http://support.feralinteractive.com/en/faqs/free_the_wheel/) and [jackhumbert's FreeTheWheel](https://github.com/jackhumbert/FreeTheWheel).
+
+## Force-feedback integration (development)
+
+The development branch includes an experimental synthetic force-feedback mode driven by ETS2/ATS telemetry over a same-user Unix-domain socket.
+
+Socket path:
+`~/Library/Application Support/FreeTheWheel/ffb.sock`
+
+The IPC protocol supports `PING`, `STATUS`, `FORCE n`, `STOP`, and `AUTO_FFB ON|OFF`. Automatic force feedback currently derives a steering-centering effect from the game's steering telemetry; it is not yet a reproduction of the simulator's full tyre/road forces.
+
+Automatic output is capped at `FORCE 32`, the same ceiling as the verified manual force command. The synthetic model uses a stronger continuous, deadband-compensated steering-centering spring (coefficient 2.60), lighter steering-rate damping, a faster slew-rate limit (2.2 normalized units per second), and a speed gain with a higher low-speed floor (0.30). Automatic FFB remains disabled by default and must be enabled explicitly with `AUTO_FFB ON`. This implementation is experimental and must be tested cautiously on the target wheel before wider use. Existing wheel configuration, 900-degree range, buttons, pedals, and process-lifetime behaviour are intended to remain unchanged.
