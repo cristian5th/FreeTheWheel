@@ -629,7 +629,7 @@ static bool registerTelemetryClient(int fd)
     telemetryFFBEnabled = true;
     resetTelemetryFilterLocked();
     pthread_mutex_unlock(&ffbMutex);
-    fprintf(stderr, "FFB IPC: automatic force feedback enabled by telemetry connection.\\n");
+    fprintf(stderr, "FFB IPC: automatic force feedback enabled by telemetry connection.\n");
     return true;
 }
 
