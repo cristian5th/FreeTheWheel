@@ -7,10 +7,11 @@
 //   PING, STATUS, SHARED_PROBE, PROBE, FORCE <signed-intensity -127..127>, AUTO_FFB ON|OFF, STOP
 //
 // Persistent telemetry session (newline-delimited):
-//   HELLO FTW_TELEMETRY 2 <ETS2|ATS>
-//   T 2 <sequence> <sender_monotonic_ms> <speed_mps> <steering> <rpm>
+//   HELLO FTW_TELEMETRY 3 <ETS2|ATS>
+//   T 3 <sequence> <sender_monotonic_ms> <speed_mps> <steering> <rpm>
 //     <linear_velocity[3]> <angular_velocity[3]>
 //     <linear_acceleration[3]> <angular_acceleration[3]>
+//     <world_heading> <world_pitch> <world_roll>
 //     repeated 16 times: <suspension> <on_ground> <substance>
 //                        <wheel_angular_velocity> <wheel_steering>
 //     <DRIVING|PAUSED|STOPPED>
