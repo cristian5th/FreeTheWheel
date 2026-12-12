@@ -226,14 +226,25 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         diagnosticWindowStart = diagnosticNow;
     if (std::chrono::duration<double>(diagnosticNow - diagnosticWindowStart).count() >= 1.0) {
         fprintf(stderr,
-                "FFB AUTO DIAG: speed_mps=%.2f lat_accel_x_mps2=%.3f "
-                "yaw_rate_y_rps=%.4f yaw_rate_y_rad_s=%.4f "
+                "FFB AUTO DIAG: speedometer_mps=%.2f "
+                "linear_velocity_local_mps=(%.3f,%.3f,%.3f) "
+                "angular_velocity_local_rps=(%.4f,%.4f,%.4f) "
+                "linear_acceleration_local_mps2=(%.3f,%.3f,%.3f) "
+                "angular_acceleration_local_rps2=(%.4f,%.4f,%.4f) "
+                "yaw_rate_y_rad_s=%.4f "
                 "steer_in=%.4f steer_filt=%.4f steer_rate=%.4f "
                 "target_norm=%.4f force_filt_norm=%.4f force_cmd_127=%d "
                 "samples=%llu zero=%llu reports=%llu reports_ok=%llu neutral=%llu "
                 "last_result=%08x\\n",
-                sample.speedMps, sample.linearAcceleration[0],
-                sample.angularVelocity[1],
+                sample.speedMps,
+                sample.linearVelocity[0], sample.linearVelocity[1],
+                sample.linearVelocity[2],
+                sample.angularVelocity[0], sample.angularVelocity[1],
+                sample.angularVelocity[2],
+                sample.linearAcceleration[0], sample.linearAcceleration[1],
+                sample.linearAcceleration[2],
+                sample.angularAcceleration[0], sample.angularAcceleration[1],
+                sample.angularAcceleration[2],
                 sample.angularVelocity[1] * (2.0 * 3.14159265358979323846),
                 sample.steering, filteredSteering, steeringRate,
                 target, filteredForce, force,
