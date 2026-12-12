@@ -66,7 +66,7 @@ Optional diagnostic response:
 
 Telemetry is one-way after handshake; do not require an ACK for every frame. This avoids blocking the SCS callback. The server may log counters and the last accepted sequence locally.
 
-## Protocol version 2 — expanded vehicle and wheel telemetry
+## Protocol version 3 — expanded vehicle, wheel and orientation telemetry
 
 The current plugin and server use protocol version 3. The handshake is:
 
