@@ -348,7 +348,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                     wheel.onGround ? 1U : 0U, wheel.suspension,
                     static_cast<unsigned int>(wheel.substance));
         }
-        fprintf(stderr, "\\n");
+        fprintf(stderr, "\n");
     }
     pthread_mutex_unlock(&ffbMutex);
 }
