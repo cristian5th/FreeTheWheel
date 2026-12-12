@@ -148,12 +148,12 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     previousSteering = filteredSteering;
     previousTelemetryTime = now;
 
-    // No centering force while stopped. Ramp it in smoothly above 0.5 m/s
-    // so parking manoeuvres stay light without making road-speed centering weak.
+    // No centering force while stopped. Increase the low-speed gain smoothly
+    // above 0.5 m/s, retaining the existing 0.82 maximum gain.
     const double speed = std::fabs(sample.speedMps);
-    const double speedGain = speed <= 0.5
-        ? 0.0
-        : 0.82 * (1.0 - std::exp(-(speed - 0.5) / 8.0));
+    const double speedGain = 0.82 * std::pow(
+        std::clamp((speed - 0.5) / (30.0 - 0.5), 0.0, 1.0),
+        0.55);
 
     // Progressive spring: the sub-linear curve builds useful force at small
     // steering angles, while the 64-unit output range remains available for
