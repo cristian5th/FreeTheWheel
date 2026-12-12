@@ -50,6 +50,9 @@ struct TelemetrySample {
     double angularVelocity[3] = {};
     double linearAcceleration[3] = {};
     double angularAcceleration[3] = {};
+    double heading = 0.0;
+    double pitch = 0.0;
+    double roll = 0.0;
     struct Wheel {
         double suspension = 0.0;
         bool onGround = false;
@@ -72,12 +75,18 @@ static uint32_t lastTelemetrySequence = 0;
 static bool diagnosticMotionPreviousValid = false;
 static uint64_t diagnosticMotionPreviousTimeMs = 0;
 static double diagnosticMotionPreviousVelocity[3] = {};
+static bool diagnosticHeadingPreviousValid = false;
+static uint64_t diagnosticHeadingPreviousTimeMs = 0;
+static double diagnosticHeadingPrevious = 0.0;
 
 static void resetMotionDiagnostic()
 {
     diagnosticMotionPreviousValid = false;
     diagnosticMotionPreviousTimeMs = 0;
     for (double &v : diagnosticMotionPreviousVelocity) v = 0.0;
+    diagnosticHeadingPreviousValid = false;
+    diagnosticHeadingPreviousTimeMs = 0;
+    diagnosticHeadingPrevious = 0.0;
 }
 
 static void replyLine(int fd, const char *line);
@@ -155,6 +164,12 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     double diagnosticAccelerationPlus[3] = {};
     double diagnosticAccelerationMinus[3] = {};
     bool diagnosticMotionValid = false;
+    double diagnosticHeadingDeltaMs = 0.0;
+    double diagnosticHeadingRateRadS = 0.0;
+    double diagnosticLocalYawRateRadS = sample.angularVelocity[1] *
+        6.28318530717958647692;
+    double diagnosticHeadingYawErrorRadS = 0.0;
+    bool diagnosticHeadingValid = false;
     if (diagnosticMotionPreviousValid &&
         sample.senderMonotonicMs > diagnosticMotionPreviousTimeMs) {
         const uint64_t deltaMs =
@@ -190,6 +205,27 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     for (size_t i = 0; i < 3; ++i)
         diagnosticMotionPreviousVelocity[i] = sample.linearVelocity[i];
     diagnosticMotionPreviousValid = true;
+
+    if (diagnosticHeadingPreviousValid &&
+        sample.senderMonotonicMs > diagnosticHeadingPreviousTimeMs) {
+        const uint64_t deltaMs =
+            sample.senderMonotonicMs - diagnosticHeadingPreviousTimeMs;
+        if (deltaMs <= 250) {
+            double headingDelta = sample.heading - diagnosticHeadingPrevious;
+            if (headingDelta > 0.5) headingDelta -= 1.0;
+            else if (headingDelta < -0.5) headingDelta += 1.0;
+            diagnosticHeadingDeltaMs = static_cast<double>(deltaMs);
+            diagnosticHeadingRateRadS = headingDelta *
+                6.28318530717958647692 * 1000.0 /
+                static_cast<double>(deltaMs);
+            diagnosticHeadingYawErrorRadS =
+                diagnosticHeadingRateRadS - diagnosticLocalYawRateRadS;
+            diagnosticHeadingValid = true;
+        }
+    }
+    diagnosticHeadingPreviousValid = true;
+    diagnosticHeadingPreviousTimeMs = sample.senderMonotonicMs;
+    diagnosticHeadingPrevious = sample.heading;
 
     const double steering = std::clamp(sample.steering, -1.0, 1.0);
     const double alpha = dt / (0.025 + dt);
@@ -290,6 +326,10 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 "linear_acceleration_local_mps2=(%.3f,%.3f,%.3f) "
                 "angular_acceleration_local_rps2=(%.4f,%.4f,%.4f) "
                 "yaw_rate_y_rad_s=%.4f "
+                "world_heading=%.7f world_pitch=%.7f world_roll=%.7f "
+                "heading_dt_ms=%.1f heading_valid=%d "
+                "heading_rate_rad_s=%.5f local_yaw_rate_rad_s=%.5f "
+                "heading_yaw_error_rad_s=%.5f "
                 "motion_dt_ms=%.1f motion_valid=%d "
                 "dv_local_dt_mps2=(%.3f,%.3f,%.3f) "
                 "omega_cross_v_mps2=(%.3f,%.3f,%.3f) "
@@ -310,6 +350,10 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 sample.angularAcceleration[0], sample.angularAcceleration[1],
                 sample.angularAcceleration[2],
                 sample.angularVelocity[1] * (2.0 * 3.14159265358979323846),
+                sample.heading, sample.pitch, sample.roll,
+                diagnosticHeadingDeltaMs, diagnosticHeadingValid ? 1 : 0,
+                diagnosticHeadingRateRadS, diagnosticLocalYawRateRadS,
+                diagnosticHeadingYawErrorRadS,
                 diagnosticDeltaMs, diagnosticMotionValid ? 1 : 0,
                 diagnosticVelocityRate[0], diagnosticVelocityRate[1],
                 diagnosticVelocityRate[2],
@@ -551,7 +595,7 @@ static bool parseHello(const char *line, const char **game)
 {
     const auto fields = splitFields(line);
     if (fields.size() != 4 || fields[0] != "HELLO" ||
-        fields[1] != "FTW_TELEMETRY" || fields[2] != "2") {
+        fields[1] != "FTW_TELEMETRY" || fields[2] != "3") {
         return false;
     }
 
@@ -569,10 +613,10 @@ static bool parseHello(const char *line, const char **game)
 static bool parseTelemetry(const char *line, TelemetrySample *sample)
 {
     constexpr size_t kWheelCount = 16;
-    constexpr size_t kExpectedFields = 19 + kWheelCount * 5 + 1;
+    constexpr size_t kExpectedFields = 22 + kWheelCount * 5 + 1;
     const auto fields = splitFields(line);
     if (fields.size() != kExpectedFields || fields[0] != "T" ||
-        fields[1] != "2") return false;
+        fields[1] != "3") return false;
 
     uint64_t sequence = 0, senderTime = 0;
     if (!parseUnsigned(fields[2].c_str(), UINT32_MAX, &sequence) ||
@@ -599,6 +643,10 @@ static bool parseTelemetry(const char *line, TelemetrySample *sample)
         if (!parseFiniteDouble(fields[cursor++].c_str(), -1000.0, 1000.0, &v))
             return false;
     }
+    if (!parseFiniteDouble(fields[cursor++].c_str(), 0.0, 1.0, &sample->heading) ||
+        !parseFiniteDouble(fields[cursor++].c_str(), -0.25, 0.25, &sample->pitch) ||
+        !parseFiniteDouble(fields[cursor++].c_str(), -0.5, 0.5, &sample->roll))
+        return false;
 
     for (auto &wheel : sample->wheels) {
         uint64_t onGround = 0, substance = 0;
@@ -936,7 +984,7 @@ static void *clientMain(void *argument)
                         registerTelemetryClient(fd);
                         char ready[64];
                         snprintf(ready, sizeof(ready),
-                                 "READY 2 %d\n", kTelemetryMaxRateHz);
+                                 "READY 3 %d\n", kTelemetryMaxRateHz);
                         replyLine(fd, ready);
                         fprintf(stderr, "FFB IPC: persistent telemetry session (%s).\n",
                                 game);
