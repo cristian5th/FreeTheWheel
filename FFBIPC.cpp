@@ -79,8 +79,14 @@ static bool diagnosticHeadingPreviousValid = false;
 static uint64_t diagnosticHeadingPreviousTimeMs = 0;
 static double diagnosticHeadingPrevious = 0.0;
 
+// Previous effective steering sample for virtual aligning-torque damping.
+static bool steeringPreviousValid = false;
+static double steeringPrevious = 0.0;
+
 static void resetMotionDiagnostic()
 {
+    steeringPreviousValid = false;
+    steeringPrevious = 0.0;
     diagnosticMotionPreviousValid = false;
     diagnosticMotionPreviousTimeMs = 0;
     for (double &v : diagnosticMotionPreviousVelocity) v = 0.0;
@@ -233,36 +239,40 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         telemetryFilterInitialized = true;
     }
 
-    // Estimate lateral acceleration from the local rigid-body motion.
-    // SCS local axes are X right, Y up, Z backwards. The X component of
-    // omega x velocity is omegaY * velocityZ - omegaZ * velocityY.
-    // Angular velocity arrives in rotations/s and is converted to rad/s.
-    constexpr double kTwoPi = 6.28318530717958647692;
-    const double omegaY = sample.angularVelocity[1] * kTwoPi;
-    const double omegaZ = sample.angularVelocity[2] * kTwoPi;
-    const double lateralAcceleration =
-        omegaY * sample.linearVelocity[2] -
-        omegaZ * sample.linearVelocity[1];
+    // Approximate steering self-alignment with a speed-dependent virtual
+    // caster spring and damping. The SCS SDK does not expose tire aligning
+    // torque, so lateral acceleration alone cannot determine steering torque
+    // or guarantee the correct return direction.
+    const double steering = std::clamp(sample.steering, -1.0, 1.0);
+    double steeringRate = 0.0;
+    if (steeringPreviousValid) {
+        steeringRate = std::clamp(
+            (steering - steeringPrevious) / dt, -3.0, 3.0);
+    }
+    steeringPrevious = steering;
+    steeringPreviousValid = true;
 
-    // Lateral acceleration, rather than steering-wheel angle, drives the
-    // feedback. This is a bounded vehicle-dynamics approximation, not a
-    // tire aligning-torque model: the SDK does not expose tire aligning torque.
-    constexpr double kLateralAccelerationFullScale = 5.0; // m/s^2
-    constexpr double kMaxAutoGain = 0.82;
-    constexpr double kLateralAccelerationDeadband = 0.10; // m/s^2
-    const double usefulLateralAcceleration =
-        std::max(0.0, std::fabs(lateralAcceleration) -
-                          kLateralAccelerationDeadband);
-    const double signedLateralAcceleration = std::copysign(
-        usefulLateralAcceleration, lateralAcceleration);
+    constexpr double kSteeringDeadband = 0.015;
+    const double steeringMagnitude = std::max(
+        0.0, std::fabs(steering) - kSteeringDeadband);
+    const double effectiveSteering = std::copysign(
+        steeringMagnitude / (1.0 - kSteeringDeadband), steering);
+
+    // Retain a meaningful low-speed aligning effect, then increase it
+    // progressively with road speed. Full gain is reached at 30 m/s.
+    const double speed = std::fabs(sample.speedMps);
+    const double speedFraction = std::clamp(speed / 30.0, 0.0, 1.0);
+    const double speedGain = 0.28 + 0.72 * std::pow(speedFraction, 0.65);
+
+    constexpr double kSpringGain = 0.90;
+    constexpr double kDampingGain = 0.045;
+    constexpr double kMaxAutoGain = 0.68;
+    const double springComponent = kSpringGain * effectiveSteering;
+    const double dampingComponent = kDampingGain * steeringRate;
     double target = std::clamp(
-        -kMaxAutoGain * signedLateralAcceleration /
-            kLateralAccelerationFullScale,
+        -speedGain * (springComponent + dampingComponent),
         -kMaxAutoGain, kMaxAutoGain);
-
-    // Slew limiting smooths noisy yaw/velocity samples without adding a
-    // steering-angle spring or a force when the truck is travelling straight.
-    if (std::fabs(target) < 0.012) target = 0.0;
+    if (std::fabs(target) < 0.008) target = 0.0;
 
     const double maxStep = 3.2 * dt; // 3.2 normalized units per second.
     const double slewed = filteredForce +
@@ -335,8 +345,9 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 "accel_recon_plus_mps2=(%.3f,%.3f,%.3f) "
                 "accel_recon_minus_mps2=(%.3f,%.3f,%.3f) "
                 "accel_scs_mps2=(%.3f,%.3f,%.3f) "
-                "lateral_accel_est_mps2=%.4f "
-                "steer_in=%.4f target_norm=%.4f force_filt_norm=%.4f force_cmd_127=%d "
+                "steer_in=%.4f steer_rate_per_s=%.4f speed_gain=%.4f "
+                "spring_component=%.4f damping_component=%.4f "
+                "target_norm=%.4f force_filt_norm=%.4f force_cmd_127=%d "
                 "samples=%llu zero=%llu reports=%llu reports_ok=%llu neutral=%llu "
                 "last_result=%08x\n",
                 sample.speedMps,
@@ -364,7 +375,8 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 diagnosticAccelerationMinus[2],
                 sample.linearAcceleration[0], sample.linearAcceleration[1],
                 sample.linearAcceleration[2],
-                lateralAcceleration, sample.steering,
+                sample.steering, steeringRate, speedGain,
+                springComponent, dampingComponent,
                 target, filteredForce, force,
                 static_cast<unsigned long long>(diagnosticSamples),
                 static_cast<unsigned long long>(diagnosticZeroSamples),
