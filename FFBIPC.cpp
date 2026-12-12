@@ -226,11 +226,16 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         diagnosticWindowStart = diagnosticNow;
     if (std::chrono::duration<double>(diagnosticNow - diagnosticWindowStart).count() >= 1.0) {
         fprintf(stderr,
-                "FFB AUTO DIAG: speed=%.2f steer_in=%.4f steer_filt=%.4f "
-                "steer_rate=%.4f target=%.4f force_filt=%.4f force_cmd=%d "
+                "FFB AUTO DIAG: speed_mps=%.2f lat_accel_x_mps2=%.3f "
+                "yaw_rate_y_rps=%.4f yaw_rate_y_rad_s=%.4f "
+                "steer_in=%.4f steer_filt=%.4f steer_rate=%.4f "
+                "target_norm=%.4f force_filt_norm=%.4f force_cmd_127=%d "
                 "samples=%llu zero=%llu reports=%llu reports_ok=%llu neutral=%llu "
-                "last_result=%08x\n",
-                sample.speedMps, sample.steering, filteredSteering, steeringRate,
+                "last_result=%08x\\n",
+                sample.speedMps, sample.linearAcceleration[0],
+                sample.angularVelocity[1],
+                sample.angularVelocity[1] * (2.0 * 3.14159265358979323846),
+                sample.steering, filteredSteering, steeringRate,
                 target, filteredForce, force,
                 static_cast<unsigned long long>(diagnosticSamples),
                 static_cast<unsigned long long>(diagnosticZeroSamples),
