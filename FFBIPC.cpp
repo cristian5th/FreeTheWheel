@@ -622,7 +622,14 @@ static bool registerTelemetryClient(int fd)
         shutdown(previous, SHUT_RDWR);
     }
 
+    // A valid game telemetry connection is the automatic FFB enable event.
+    // Neutralize any previous effect first, then arm force output for new samples.
     stopTelemetryOutput();
+    pthread_mutex_lock(&ffbMutex);
+    telemetryFFBEnabled = true;
+    resetTelemetryFilterLocked();
+    pthread_mutex_unlock(&ffbMutex);
+    fprintf(stderr, "FFB IPC: automatic force feedback enabled by telemetry connection.\n");
     return true;
 }
 
