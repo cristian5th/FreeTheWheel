@@ -239,10 +239,10 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         telemetryFilterInitialized = true;
     }
 
-    // Approximate steering self-alignment with a speed-dependent virtual
-    // caster spring and damping. The SCS SDK does not expose tire aligning
-    // torque, so lateral acceleration alone cannot determine steering torque
-    // or guarantee the correct return direction.
+    // Use the known-good return direction from the earlier steering-based
+    // model. A fixed-magnitude aligning force avoids making the wheel pull
+    // harder simply because the steering angle is larger. The SCS SDK does
+    // not expose tire aligning torque, so this remains a virtual steering aid.
     const double steering = std::clamp(sample.steering, -1.0, 1.0);
     double steeringRate = 0.0;
     if (steeringPreviousValid) {
@@ -253,24 +253,27 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     steeringPreviousValid = true;
 
     constexpr double kSteeringDeadband = 0.015;
+    constexpr double kEngagementRange = 0.10;
     const double steeringMagnitude = std::max(
         0.0, std::fabs(steering) - kSteeringDeadband);
-    const double effectiveSteering = std::copysign(
-        steeringMagnitude / (1.0 - kSteeringDeadband), steering);
+    const double engagement = std::clamp(
+        steeringMagnitude / kEngagementRange, 0.0, 1.0);
+    const double smoothEngagement =
+        engagement * engagement * (3.0 - 2.0 * engagement);
 
-    // Retain a meaningful low-speed aligning effect, then increase it
-    // progressively with road speed. Full gain is reached at 30 m/s.
+    // Stronger steering effort at parking speeds, tapering gently as road
+    // speed rises. This is intentionally bounded to protect against runaway.
     const double speed = std::fabs(sample.speedMps);
     const double speedFraction = std::clamp(speed / 30.0, 0.0, 1.0);
-    const double speedGain = 0.28 + 0.72 * std::pow(speedFraction, 0.65);
+    const double speedGain = 0.68 - 0.20 * std::pow(speedFraction, 0.65);
 
-    constexpr double kSpringGain = 0.90;
-    constexpr double kDampingGain = 0.045;
-    constexpr double kMaxAutoGain = 0.68;
-    const double springComponent = kSpringGain * effectiveSteering;
+    constexpr double kDampingGain = 0.035;
+    constexpr double kMaxAutoGain = 0.62;
+    const double springComponent =
+        std::copysign(smoothEngagement, steering);
     const double dampingComponent = kDampingGain * steeringRate;
     double target = std::clamp(
-        -speedGain * (springComponent + dampingComponent),
+        -speedGain * springComponent - dampingComponent,
         -kMaxAutoGain, kMaxAutoGain);
     if (std::fabs(target) < 0.008) target = 0.0;
 
