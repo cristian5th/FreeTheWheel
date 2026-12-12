@@ -28,7 +28,7 @@ static bool ffbSessionOpen = false;
 static bool ffbActive = false;
 static bool telemetryOutputActive = false;
 static bool telemetryFFBEnabled = false;
-static double filteredSteering = 0.0, filteredForce = 0.0, previousSteering = 0.0;
+static double filteredForce = 0.0;
 static bool telemetryFilterInitialized = false;
 static std::chrono::steady_clock::time_point previousTelemetryTime{};
 static time_t lastForceTime = 0;
@@ -110,7 +110,7 @@ static IOReturn sendStopLocked()
 
 static void resetTelemetryFilterLocked()
 {
-    filteredSteering = filteredForce = previousSteering = 0.0;
+    filteredForce = 0.0;
     telemetryFilterInitialized = false;
     previousTelemetryTime = std::chrono::steady_clock::time_point{};
     resetMotionDiagnostic();
@@ -227,42 +227,41 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     diagnosticHeadingPreviousTimeMs = sample.senderMonotonicMs;
     diagnosticHeadingPrevious = sample.heading;
 
-    const double steering = std::clamp(sample.steering, -1.0, 1.0);
-    const double alpha = dt / (0.025 + dt);
+    previousTelemetryTime = now;
     if (!telemetryFilterInitialized) {
-        filteredSteering = previousSteering = steering;
         filteredForce = 0.0;
         telemetryFilterInitialized = true;
-    } else {
-        filteredSteering += alpha * (steering - filteredSteering);
     }
 
-    const double steeringRate = std::clamp(
-        (filteredSteering - previousSteering) / dt, -4.0, 4.0);
-    previousSteering = filteredSteering;
-    previousTelemetryTime = now;
+    // Estimate lateral acceleration from the local rigid-body motion.
+    // SCS local axes are X right, Y up, Z backwards. The X component of
+    // omega x velocity is omegaY * velocityZ - omegaZ * velocityY.
+    // Angular velocity arrives in rotations/s and is converted to rad/s.
+    constexpr double kTwoPi = 6.28318530717958647692;
+    const double omegaY = sample.angularVelocity[1] * kTwoPi;
+    const double omegaZ = sample.angularVelocity[2] * kTwoPi;
+    const double lateralAcceleration =
+        omegaY * sample.linearVelocity[2] -
+        omegaZ * sample.linearVelocity[1];
 
-    // No centering force while stopped. Increase the low-speed gain smoothly
-    // above 0.5 m/s, retaining the existing 0.82 maximum gain.
-    const double speed = std::fabs(sample.speedMps);
-    const double speedGain = 0.82 * std::pow(
-        std::clamp((speed - 0.5) / (30.0 - 0.5), 0.0, 1.0),
-        0.55);
+    // Lateral acceleration, rather than steering-wheel angle, drives the
+    // feedback. This is a bounded vehicle-dynamics approximation, not a
+    // tire aligning-torque model: the SDK does not expose tire aligning torque.
+    constexpr double kLateralAccelerationFullScale = 5.0; // m/s^2
+    constexpr double kMaxAutoGain = 0.82;
+    constexpr double kLateralAccelerationDeadband = 0.10; // m/s^2
+    const double usefulLateralAcceleration =
+        std::max(0.0, std::fabs(lateralAcceleration) -
+                          kLateralAccelerationDeadband);
+    const double signedLateralAcceleration = std::copysign(
+        usefulLateralAcceleration, lateralAcceleration);
+    double target = std::clamp(
+        -kMaxAutoGain * signedLateralAcceleration /
+            kLateralAccelerationFullScale,
+        -kMaxAutoGain, kMaxAutoGain);
 
-    // Progressive spring: the sub-linear curve builds useful force at small
-    // steering angles, with the full 127-unit output range available for
-    // larger turns. Do not mix steering-rate noise into the spring near centre.
-    constexpr double steeringDeadband = 0.005;
-    const double steeringMagnitude =
-        std::max(0.0, std::fabs(filteredSteering) - steeringDeadband);
-    const double effectiveSteering = std::copysign(
-        steeringMagnitude / (1.0 - steeringDeadband), filteredSteering);
-    const double shapedSteering = std::copysign(
-        std::pow(std::fabs(effectiveSteering), 0.80), effectiveSteering);
-    const double centering = -3.20 * shapedSteering;
-    double target = std::clamp(speedGain * centering, -1.0, 1.0);
-
-    // Ignore sub-unit target noise instead of continually nudging the wheel.
+    // Slew limiting smooths noisy yaw/velocity samples without adding a
+    // steering-angle spring or a force when the truck is travelling straight.
     if (std::fabs(target) < 0.012) target = 0.0;
 
     const double maxStep = 3.2 * dt; // 3.2 normalized units per second.
@@ -336,8 +335,8 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 "accel_recon_plus_mps2=(%.3f,%.3f,%.3f) "
                 "accel_recon_minus_mps2=(%.3f,%.3f,%.3f) "
                 "accel_scs_mps2=(%.3f,%.3f,%.3f) "
-                "steer_in=%.4f steer_filt=%.4f steer_rate=%.4f "
-                "target_norm=%.4f force_filt_norm=%.4f force_cmd_127=%d "
+                "lateral_accel_est_mps2=%.4f "
+                "steer_in=%.4f target_norm=%.4f force_filt_norm=%.4f force_cmd_127=%d "
                 "samples=%llu zero=%llu reports=%llu reports_ok=%llu neutral=%llu "
                 "last_result=%08x\n",
                 sample.speedMps,
@@ -365,7 +364,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 diagnosticAccelerationMinus[2],
                 sample.linearAcceleration[0], sample.linearAcceleration[1],
                 sample.linearAcceleration[2],
-                sample.steering, filteredSteering, steeringRate,
+                lateralAcceleration, sample.steering,
                 target, filteredForce, force,
                 static_cast<unsigned long long>(diagnosticSamples),
                 static_cast<unsigned long long>(diagnosticZeroSamples),
