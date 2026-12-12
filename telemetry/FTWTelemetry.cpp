@@ -45,6 +45,7 @@ scs_value_fvector_t g_linear_velocity {};
 scs_value_fvector_t g_angular_velocity {};
 scs_value_fvector_t g_linear_acceleration {};
 scs_value_fvector_t g_angular_acceleration {};
+scs_value_dplacement_t g_world_placement {};
 
 unsigned long long monotonic_ms()
 {
@@ -205,7 +206,7 @@ bool connect_ipc()
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
     char hello[64];
-    std::snprintf(hello, sizeof(hello), "HELLO FTW_TELEMETRY 2 %s\n", g_game_name);
+    std::snprintf(hello, sizeof(hello), "HELLO FTW_TELEMETRY 3 %s\n", g_game_name);
     size_t hello_sent = 0;
     int hello_error = 0;
     const size_t hello_length = std::strlen(hello);
@@ -228,7 +229,7 @@ bool connect_ipc()
         return false;
     }
     response[count] = '\0';
-    if (std::strncmp(response, "READY 2 ", 8) != 0) {
+    if (std::strncmp(response, "READY 3 ", 8) != 0) {
         close(fd);
         log_game_message(SCS_LOG_TYPE_warning, "IPC handshake rejected");
         return false;
@@ -273,7 +274,10 @@ void send_telemetry(const char *state)
         !finite_vector(g_linear_velocity) ||
         !finite_vector(g_angular_velocity) ||
         !finite_vector(g_linear_acceleration) ||
-        !finite_vector(g_angular_acceleration) || !finite_wheels) {
+        !finite_vector(g_angular_acceleration) ||
+        !std::isfinite(g_world_placement.orientation.heading) ||
+        !std::isfinite(g_world_placement.orientation.pitch) ||
+        !std::isfinite(g_world_placement.orientation.roll) || !finite_wheels) {
         log_game_message(SCS_LOG_TYPE_warning, "non-finite telemetry; closing IPC");
         close_ipc();
         return;
@@ -295,15 +299,19 @@ void send_telemetry(const char *state)
         return true;
     };
 
-    bool ok = append("T 2 %u %llu %.6f %.6f %.1f "
+    bool ok = append("T 3 %u %llu %.6f %.6f %.1f "
                      "%.5f %.5f %.5f %.5f %.5f %.5f "
-                     "%.5f %.5f %.5f %.5f %.5f %.5f",
+                     "%.5f %.5f %.5f %.5f %.5f %.5f "
+                     "%.7f %.7f %.7f",
         g_sequence, now, g_speed_mps, g_steering, g_engine_rpm,
         g_linear_velocity.x, g_linear_velocity.y, g_linear_velocity.z,
         g_angular_velocity.x, g_angular_velocity.y, g_angular_velocity.z,
         g_linear_acceleration.x, g_linear_acceleration.y,
         g_linear_acceleration.z, g_angular_acceleration.x,
-        g_angular_acceleration.y, g_angular_acceleration.z);
+        g_angular_acceleration.y, g_angular_acceleration.z,
+        g_world_placement.orientation.heading,
+        g_world_placement.orientation.pitch,
+        g_world_placement.orientation.roll);
 
     // Fixed slots preserve each indexed wheel's identity (indices 0..15).
     for (scs_u32_t i = 0; ok && i < kWheelTelemetryCount; ++i) {
@@ -335,6 +343,13 @@ void store_fvector(const scs_string_t, const scs_u32_t,
 {
     if (!value || value->type != SCS_VALUE_TYPE_fvector || !context) return;
     *static_cast<scs_value_fvector_t *>(context) = value->value_fvector;
+}
+
+void store_dplacement(const scs_string_t, const scs_u32_t,
+                      const scs_value_t *value, const scs_context_t context)
+{
+    if (!value || value->type != SCS_VALUE_TYPE_dplacement || !context) return;
+    *static_cast<scs_value_dplacement_t *>(context) = value->value_dplacement;
 }
 
 void store_wheel_float(const scs_string_t, const scs_u32_t index,
@@ -480,7 +495,10 @@ extern "C" SCSAPI_RESULT scs_telemetry_init(
             &g_linear_acceleration) == SCS_RESULT_ok &&
         init->register_for_channel("truck.local.acceleration.angular", SCS_U32_NIL,
             SCS_VALUE_TYPE_fvector, each_frame, store_fvector,
-            &g_angular_acceleration) == SCS_RESULT_ok;
+            &g_angular_acceleration) == SCS_RESULT_ok &&
+        init->register_for_channel("truck.world.placement", SCS_U32_NIL,
+            SCS_VALUE_TYPE_dplacement, each_frame, store_dplacement,
+            &g_world_placement) == SCS_RESULT_ok;
     const bool wheel_channels_ok = base_channels_ok
         ? register_wheel_channels(init, each_frame) : false;
     const bool channels_ok = base_channels_ok;
@@ -504,6 +522,7 @@ extern "C" SCSAPI_RESULT scs_telemetry_init(
     g_angular_velocity = {};
     g_linear_acceleration = {};
     g_angular_acceleration = {};
+    g_world_placement = {};
     for (auto &wheel : g_wheels) wheel = WheelTelemetry{};
     g_sequence = 0;
     g_driving = false;
