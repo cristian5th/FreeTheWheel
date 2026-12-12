@@ -33,7 +33,7 @@ static bool telemetryFilterInitialized = false;
 static std::chrono::steady_clock::time_point previousTelemetryTime{};
 static time_t lastForceTime = 0;
 static constexpr int kMaxForce = 127;
-static constexpr int kMaxAutoForce = 64;
+static constexpr int kMaxAutoForce = 127;
 static constexpr time_t kWatchdogSeconds = 2;
 
 static constexpr size_t kMaxLineLength = 2047;
@@ -156,7 +156,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         0.55);
 
     // Progressive spring: the sub-linear curve builds useful force at small
-    // steering angles, while the 64-unit output range remains available for
+    // steering angles, with the full 127-unit output range available for
     // larger turns. Do not mix steering-rate noise into the spring near centre.
     constexpr double steeringDeadband = 0.005;
     const double steeringMagnitude =
@@ -165,7 +165,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         steeringMagnitude / (1.0 - steeringDeadband), filteredSteering);
     const double shapedSteering = std::copysign(
         std::pow(std::fabs(effectiveSteering), 0.80), effectiveSteering);
-    const double centering = -2.80 * shapedSteering;
+    const double centering = -3.20 * shapedSteering;
     double target = std::clamp(speedGain * centering, -1.0, 1.0);
 
     // Ignore sub-unit target noise instead of continually nudging the wheel.
@@ -176,9 +176,9 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         std::clamp(target - filteredForce, -maxStep, maxStep);
     filteredForce = slewed;
 
-    // Same constant-force report as the verified manual test; automatic output is conservatively capped at 64/127.
+    // Use the full signed DFGT force range for automatic output.
     const int force = std::clamp(
-        static_cast<int>(std::lround(filteredForce * 64.0)),
+        static_cast<int>(std::lround(filteredForce * kMaxAutoForce)),
         -kMaxAutoForce, kMaxAutoForce);
 
     ++diagnosticSamples;
