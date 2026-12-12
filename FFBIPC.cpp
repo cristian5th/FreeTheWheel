@@ -339,7 +339,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 "steer_in=%.4f steer_filt=%.4f steer_rate=%.4f "
                 "target_norm=%.4f force_filt_norm=%.4f force_cmd_127=%d "
                 "samples=%llu zero=%llu reports=%llu reports_ok=%llu neutral=%llu "
-                "last_result=%08x\\n",
+                "last_result=%08x\n",
                 sample.speedMps,
                 sample.linearVelocity[0], sample.linearVelocity[1],
                 sample.linearVelocity[2],
