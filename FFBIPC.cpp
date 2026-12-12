@@ -334,6 +334,21 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         diagnosticNeutralReports = 0;
         diagnosticLastResult = kIOReturnSuccess;
         diagnosticWindowStart = diagnosticNow;
+
+        // Log all indexed wheel channels without assuming their physical axle order.
+        // SCS reports wheel steering in rotations and wheel angular velocity in rotations/s.
+        fprintf(stderr, "FFB WHEEL DIAG:");
+        for (size_t i = 0; i < 16; ++i) {
+            const auto &wheel = sample.wheels[i];
+            fprintf(stderr,
+                    " w%02zu{steer=%.5frot/%.1fdeg,omega=%.5frps/%.1frpm,"
+                    "ground=%u,susp=%.4fm,substance=%u}",
+                    i, wheel.steering, wheel.steering * 360.0,
+                    wheel.angularVelocity, wheel.angularVelocity * 60.0,
+                    wheel.onGround ? 1U : 0U, wheel.suspension,
+                    static_cast<unsigned int>(wheel.substance));
+        }
+        fprintf(stderr, "\\n");
     }
     pthread_mutex_unlock(&ffbMutex);
 }
