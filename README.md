@@ -83,6 +83,16 @@ The current model provides a speed-dependent virtual steering spring with steeri
 
 This model has been physically tested with the Driving Force GT in ETS2. The steering-centering response increases with speed, remains neutral at standstill, and the final test log reported 5,567 successful force reports out of 5,567. The result is a tested baseline, not a claim that every possible game situation or ATS configuration has been validated.
 
+### Passive telemetry diagnostic mode
+
+To inspect ETS2/ATS protocol-v3 telemetry without producing any wheel force, launch:
+
+```sh
+./FreeTheWheel --telemetry-diagnostic
+```
+
+The mode preserves native wheel setup and telemetry reception, but suppresses all force-feedback HID writes. `FORCE` and `AUTO_FFB ON` are rejected. The process output includes `FFB AUTO DIAG: output_mode=diagnostic-only` and `FFB WHEEL DIAG` lines. See [the telemetry protocol guide](docs/FFB_TELEMETRY_PROTOCOL.md#passive-telemetry-validation-mode) for interpretation and test conditions.
+
 ### Development roadmap: additional force-feedback effects
 
 Keep the verified centering model unchanged while adding each new effect independently on the `ffb-development` branch. Proposed order:
