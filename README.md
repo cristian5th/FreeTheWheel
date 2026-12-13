@@ -59,13 +59,39 @@ Assuming you have a development environment installed, run `make`.
 
 Based on [Feral Interactive's FreeTheWheel](http://support.feralinteractive.com/en/faqs/free_the_wheel/) and [jackhumbert's FreeTheWheel](https://github.com/jackhumbert/FreeTheWheel).
 
-## Force-feedback integration (development)
+## Force-feedback integration (ETS2 / ATS)
 
-The development branch includes an experimental synthetic force-feedback mode driven by ETS2/ATS telemetry over a same-user Unix-domain socket.
+FreeTheWheel includes an experimental synthetic force-feedback system for the Logitech Driving Force GT, driven by ETS2 and ATS telemetry. The telemetry plugin sends data to FreeTheWheel over a same-user Unix-domain socket; **FreeTheWheel remains the only process that owns and writes to the wheel's HID device**.
 
 Socket path:
+
 `~/Library/Application Support/FreeTheWheel/ffb.sock`
 
-The IPC protocol supports `PING`, `STATUS`, `FORCE n`, `STOP`, and `AUTO_FFB ON|OFF`. The persistent ETS2/ATS telemetry connection uses protocol version 2. Automatic force feedback derives a speed-dependent steering-centering effect from the game's telemetry; it is not yet a reproduction of the simulator's full tyre/road forces.
+The IPC interface supports `PING`, `STATUS`, `FORCE -127..127`, `STOP`, and `AUTO_FFB ON|OFF`. A valid protocol-v3 telemetry session from ETS2 or ATS enables automatic centering. The plugin sends vehicle motion, world orientation, and indexed wheel telemetry at up to 100 Hz. Stale telemetry (more than 300 ms), pause, stop, or disconnect neutralizes the automatic effect. The legacy manual force command has a 2-second watchdog.
 
-A valid telemetry connection enables automatic centering. The current model uses a progressive steering-centering spring (coefficient 3.20), a low-speed-biased speed curve that reaches its maximum gain of 0.82 at 30 m/s, a 0.005 steering deadband, steering shaping exponent 0.80, and a slew-rate limit of 3.2 normalized units per second. Automatic output uses the full signed DFGT force range (`-127..127`), matching the range accepted by the manual `FORCE n` command. This implementation is experimental and must be tested cautiously on the target wheel before wider use. Existing wheel configuration, 900-degree range, buttons, pedals, and process-lifetime behaviour are intended to remain unchanged.
+### Current verified automatic-centering model
+
+The current model provides a speed-dependent virtual steering spring with steering-rate damping. It is **not yet full tyre-force feedback** and does not yet generate road-surface, suspension, bump, slip, or collision vibrations.
+
+- No automatic centering force while stationary; force begins above 0.5 m/s.
+- Steering deadband: 0.008 normalized input.
+- Full spring displacement is reached at 0.22 normalized steering input.
+- Speed gain rises progressively with road speed, using an exponent of 0.55, and reaches its maximum gain of 0.70 at 27 m/s (about 97 km/h).
+- Steering-rate damping coefficient: 0.22, clamped to ±0.30.
+- Output is slewed to avoid abrupt force changes and uses the full signed DFGT range (-127..127).
+- Automatic centering starts when valid game telemetry connects; manual `AUTO_FFB ON|OFF` remains available to control it.
+
+This model has been physically tested with the Driving Force GT in ETS2. The steering-centering response increases with speed, remains neutral at standstill, and the final test log reported 5,567 successful force reports out of 5,567. The result is a tested baseline, not a claim that every possible game situation or ATS configuration has been validated.
+
+### Development roadmap: additional force-feedback effects
+
+Keep the verified centering model unchanged while adding each new effect independently on the `ffb-development` branch. Proposed order:
+
+1. **Telemetry validation and baselines** — confirm the protocol-v3 wheel, suspension, vehicle-motion, and world-orientation channels in both ETS2 and ATS; record clean baseline logs.
+2. **Suspension and road-surface response** — derive low-amplitude, filtered vertical vibration from suspension deflection and wheel-ground/substance data. Start with one axle/wheel signal and verify its scale and sign.
+3. **Road texture and bumps** — distinguish continuous surface texture from discrete bump/impact events; use bounded impulses and decay envelopes so a bump cannot become a sustained force.
+4. **Tyre slip and scrub** — estimate slip-related effects only where the available telemetry supports a reliable signal; avoid presenting steering angle alone as measured tyre force.
+5. **Collision and major-impact effects** — add a separate, short-lived impact channel with strict amplitude and duration limits.
+6. **Mixing and regression** — combine effects with the centering spring using a global force budget, per-effect limits, filtering, and a deterministic priority/decay policy. Re-test standstill neutrality, speed dependence, oscillation, pause/disconnect fail-safe, 900° range, buttons, and pedals.
+
+For every effect: add it behind an independent enable/disable control, log its input and output, test it alone at low intensity, then test interactions with the existing centering model. Do not change HID discovery, wheel configuration, buttons, pedals, or the proven centering coefficients as part of these effect-specific changes.
