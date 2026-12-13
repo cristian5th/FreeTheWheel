@@ -255,9 +255,9 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     // A proportional virtual steering spring: force grows with steering
     // angle instead of switching to full magnitude after a small movement.
     // The deadband suppresses input noise; full spring travel is reached at
-    // 0.35 normalized steering input.
+    // 0.22 normalized steering input.
     constexpr double kSteeringDeadband = 0.012;
-    constexpr double kSteeringFullScale = 0.35;
+    constexpr double kSteeringFullScale = 0.22;
     const double springMagnitude = std::clamp(
         (std::fabs(steering) - kSteeringDeadband) /
             (kSteeringFullScale - kSteeringDeadband),
@@ -270,7 +270,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     // its maximum progressively.
     constexpr double kForceStartSpeed = 0.5;  // m/s
     constexpr double kFullForceSpeed = 27.0;  // m/s
-    constexpr double kMaxAutoGain = 0.55;
+    constexpr double kMaxAutoGain = 0.70;
     const double speed = std::fabs(sample.speedMps);
     const double speedFraction = std::clamp(
         (speed - kForceStartSpeed) /
