@@ -515,6 +515,10 @@ static void handleForce(int fd, int force)
 
 static void handleStop(int fd)
 {
+    if (telemetryDiagnosticOnly) {
+        replyLine(fd, "STOP result=diagnostic_only\n");
+        return;
+    }
     pthread_mutex_lock(&ffbMutex);
     telemetryFFBEnabled = false;
     resetTelemetryFilterLocked();
@@ -529,6 +533,7 @@ static void handleStop(int fd)
 
 static void stopAtExit()
 {
+    if (telemetryDiagnosticOnly) return;
     pthread_mutex_lock(&ffbMutex);
     (void)sendStopLocked();
     pthread_mutex_unlock(&ffbMutex);
@@ -720,6 +725,7 @@ static bool isCurrentTelemetryClient(int fd)
 
 static IOReturn stopTelemetryOutput()
 {
+    if (telemetryDiagnosticOnly) return kIOReturnSuccess;
     pthread_mutex_lock(&ffbMutex);
     IOReturn result = sendStopLocked();
     pthread_mutex_unlock(&ffbMutex);
@@ -925,7 +931,8 @@ static bool handleLegacyCommand(int fd, const char *request)
         }
         telemetryFFBEnabled = enable;
         resetTelemetryFilterLocked();
-        IOReturn result = enable ? kIOReturnSuccess : sendStopLocked();
+        IOReturn result = (enable || telemetryDiagnosticOnly)
+            ? kIOReturnSuccess : sendStopLocked();
         pthread_mutex_unlock(&ffbMutex);
         char response[128];
         snprintf(response, sizeof(response), "AUTO_FFB enabled=%s result=%08x\n",
