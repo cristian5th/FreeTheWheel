@@ -28,12 +28,12 @@ static bool ffbSessionOpen = false;
 static bool ffbActive = false;
 static bool telemetryOutputActive = false;
 static bool telemetryFFBEnabled = false;
-static double filteredSteering = 0.0, filteredForce = 0.0, previousSteering = 0.0;
+static double filteredForce = 0.0;
 static bool telemetryFilterInitialized = false;
 static std::chrono::steady_clock::time_point previousTelemetryTime{};
 static time_t lastForceTime = 0;
 static constexpr int kMaxForce = 127;
-static constexpr int kMaxAutoForce = 64;
+static constexpr int kMaxAutoForce = 127;
 static constexpr time_t kWatchdogSeconds = 2;
 
 static constexpr size_t kMaxLineLength = 2047;
@@ -50,6 +50,9 @@ struct TelemetrySample {
     double angularVelocity[3] = {};
     double linearAcceleration[3] = {};
     double angularAcceleration[3] = {};
+    double heading = 0.0;
+    double pitch = 0.0;
+    double roll = 0.0;
     struct Wheel {
         double suspension = 0.0;
         bool onGround = false;
@@ -67,6 +70,30 @@ static TelemetrySample latestTelemetrySample;
 static std::chrono::steady_clock::time_point lastTelemetryAccepted{};
 static bool telemetrySequenceValid = false;
 static uint32_t lastTelemetrySequence = 0;
+
+// Previous accepted SCS motion sample, used only for diagnostic derivatives.
+static bool diagnosticMotionPreviousValid = false;
+static uint64_t diagnosticMotionPreviousTimeMs = 0;
+static double diagnosticMotionPreviousVelocity[3] = {};
+static bool diagnosticHeadingPreviousValid = false;
+static uint64_t diagnosticHeadingPreviousTimeMs = 0;
+static double diagnosticHeadingPrevious = 0.0;
+
+// Previous effective steering sample for virtual aligning-torque damping.
+static bool steeringPreviousValid = false;
+static double steeringPrevious = 0.0;
+
+static void resetMotionDiagnostic()
+{
+    steeringPreviousValid = false;
+    steeringPrevious = 0.0;
+    diagnosticMotionPreviousValid = false;
+    diagnosticMotionPreviousTimeMs = 0;
+    for (double &v : diagnosticMotionPreviousVelocity) v = 0.0;
+    diagnosticHeadingPreviousValid = false;
+    diagnosticHeadingPreviousTimeMs = 0;
+    diagnosticHeadingPrevious = 0.0;
+}
 
 static void replyLine(int fd, const char *line);
 
@@ -89,9 +116,10 @@ static IOReturn sendStopLocked()
 
 static void resetTelemetryFilterLocked()
 {
-    filteredSteering = filteredForce = previousSteering = 0.0;
+    filteredForce = 0.0;
     telemetryFilterInitialized = false;
     previousTelemetryTime = std::chrono::steady_clock::time_point{};
+    resetMotionDiagnostic();
 }
 
 static IOReturn neutralizeTelemetryEffectLocked()
@@ -133,52 +161,143 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         dt = std::clamp(dt, 0.001, 0.100);
     }
 
-    const double steering = std::clamp(sample.steering, -1.0, 1.0);
-    const double alpha = dt / (0.025 + dt);
+    // Compare SCS local acceleration with d(v_local)/dt +/- (omega x v).
+    // SCS angular velocity is rotations/s; convert it to radians/s here.
+    // Keep both signs in the log until the SDK frame convention is validated.
+    double diagnosticDeltaMs = 0.0;
+    double diagnosticVelocityRate[3] = {};
+    double diagnosticRotationTerm[3] = {};
+    double diagnosticAccelerationPlus[3] = {};
+    double diagnosticAccelerationMinus[3] = {};
+    bool diagnosticMotionValid = false;
+    double diagnosticHeadingDeltaMs = 0.0;
+    double diagnosticHeadingRateRadS = 0.0;
+    double diagnosticLocalYawRateRadS = sample.angularVelocity[1] *
+        6.28318530717958647692;
+    double diagnosticHeadingYawErrorRadS = 0.0;
+    bool diagnosticHeadingValid = false;
+    if (diagnosticMotionPreviousValid &&
+        sample.senderMonotonicMs > diagnosticMotionPreviousTimeMs) {
+        const uint64_t deltaMs =
+            sample.senderMonotonicMs - diagnosticMotionPreviousTimeMs;
+        if (deltaMs <= 250) {
+            const double motionDt = static_cast<double>(deltaMs) / 1000.0;
+            diagnosticDeltaMs = static_cast<double>(deltaMs);
+            for (size_t i = 0; i < 3; ++i) {
+                diagnosticVelocityRate[i] =
+                    (sample.linearVelocity[i] - diagnosticMotionPreviousVelocity[i]) /
+                    motionDt;
+            }
+            constexpr double kTwoPi = 6.28318530717958647692;
+            const double omegaX = sample.angularVelocity[0] * kTwoPi;
+            const double omegaY = sample.angularVelocity[1] * kTwoPi;
+            const double omegaZ = sample.angularVelocity[2] * kTwoPi;
+            const double vx = sample.linearVelocity[0];
+            const double vy = sample.linearVelocity[1];
+            const double vz = sample.linearVelocity[2];
+            diagnosticRotationTerm[0] = omegaY * vz - omegaZ * vy;
+            diagnosticRotationTerm[1] = omegaZ * vx - omegaX * vz;
+            diagnosticRotationTerm[2] = omegaX * vy - omegaY * vx;
+            for (size_t i = 0; i < 3; ++i) {
+                diagnosticAccelerationPlus[i] =
+                    diagnosticVelocityRate[i] + diagnosticRotationTerm[i];
+                diagnosticAccelerationMinus[i] =
+                    diagnosticVelocityRate[i] - diagnosticRotationTerm[i];
+            }
+            diagnosticMotionValid = true;
+        }
+    }
+    diagnosticMotionPreviousTimeMs = sample.senderMonotonicMs;
+    for (size_t i = 0; i < 3; ++i)
+        diagnosticMotionPreviousVelocity[i] = sample.linearVelocity[i];
+    diagnosticMotionPreviousValid = true;
+
+    if (diagnosticHeadingPreviousValid &&
+        sample.senderMonotonicMs > diagnosticHeadingPreviousTimeMs) {
+        const uint64_t deltaMs =
+            sample.senderMonotonicMs - diagnosticHeadingPreviousTimeMs;
+        if (deltaMs <= 250) {
+            double headingDelta = sample.heading - diagnosticHeadingPrevious;
+            if (headingDelta > 0.5) headingDelta -= 1.0;
+            else if (headingDelta < -0.5) headingDelta += 1.0;
+            diagnosticHeadingDeltaMs = static_cast<double>(deltaMs);
+            diagnosticHeadingRateRadS = headingDelta *
+                6.28318530717958647692 * 1000.0 /
+                static_cast<double>(deltaMs);
+            diagnosticHeadingYawErrorRadS =
+                diagnosticHeadingRateRadS - diagnosticLocalYawRateRadS;
+            diagnosticHeadingValid = true;
+        }
+    }
+    diagnosticHeadingPreviousValid = true;
+    diagnosticHeadingPreviousTimeMs = sample.senderMonotonicMs;
+    diagnosticHeadingPrevious = sample.heading;
+
+    previousTelemetryTime = now;
     if (!telemetryFilterInitialized) {
-        filteredSteering = previousSteering = steering;
         filteredForce = 0.0;
         telemetryFilterInitialized = true;
-    } else {
-        filteredSteering += alpha * (steering - filteredSteering);
     }
 
-    const double steeringRate = std::clamp(
-        (filteredSteering - previousSteering) / dt, -4.0, 4.0);
-    previousSteering = filteredSteering;
-    previousTelemetryTime = now;
+    // Use the known-good return direction from the earlier steering-based
+    // model. A fixed-magnitude aligning force avoids making the wheel pull
+    // harder simply because the steering angle is larger. The SCS SDK does
+    // not expose tire aligning torque, so this remains a virtual steering aid.
+    const double steering = std::clamp(sample.steering, -1.0, 1.0);
+    double steeringRate = 0.0;
+    if (steeringPreviousValid) {
+        steeringRate = std::clamp(
+            (steering - steeringPrevious) / dt, -3.0, 3.0);
+    }
+    steeringPrevious = steering;
+    steeringPreviousValid = true;
 
-    // No centering force while stopped. Ramp it in smoothly above 0.5 m/s
-    // so parking manoeuvres stay light without making road-speed centering weak.
+    // A proportional virtual steering spring: force grows with steering
+    // angle instead of switching to full magnitude after a small movement.
+    // The deadband suppresses input noise; full spring travel is reached at
+    // 0.22 normalized steering input.
+    constexpr double kSteeringDeadband = 0.008;
+    constexpr double kSteeringFullScale = 0.22;
+    const double springMagnitude = std::clamp(
+        (std::fabs(steering) - kSteeringDeadband) /
+            (kSteeringFullScale - kSteeringDeadband),
+        0.0, 1.0);
+    const double springComponent =
+        std::copysign(springMagnitude, steering);
+
+    // No aligning force while stationary. Once moving, the gain rises more
+    // strongly at low road speeds than the previous curve, then approaches
+    // its maximum progressively.
+    constexpr double kForceStartSpeed = 0.5;  // m/s
+    constexpr double kFullForceSpeed = 27.0;  // m/s
+    constexpr double kMaxAutoGain = 0.70;
     const double speed = std::fabs(sample.speedMps);
-    const double speedGain = speed <= 0.5
-        ? 0.0
-        : 0.82 * (1.0 - std::exp(-(speed - 0.5) / 8.0));
+    const double speedFraction = std::clamp(
+        (speed - kForceStartSpeed) /
+            (kFullForceSpeed - kForceStartSpeed),
+        0.0, 1.0);
+    const double speedGain =
+        kMaxAutoGain * std::pow(speedFraction, 0.55);
 
-    // Progressive spring: the sub-linear curve builds useful force at small
-    // steering angles, while the 64-unit output range remains available for
-    // larger turns. Do not mix steering-rate noise into the spring near centre.
-    constexpr double steeringDeadband = 0.005;
-    const double steeringMagnitude =
-        std::max(0.0, std::fabs(filteredSteering) - steeringDeadband);
-    const double effectiveSteering = std::copysign(
-        steeringMagnitude / (1.0 - steeringDeadband), filteredSteering);
-    const double shapedSteering = std::copysign(
-        std::pow(std::fabs(effectiveSteering), 0.80), effectiveSteering);
-    const double centering = -2.80 * shapedSteering;
-    double target = std::clamp(speedGain * centering, -1.0, 1.0);
-
-    // Ignore sub-unit target noise instead of continually nudging the wheel.
-    if (std::fabs(target) < 0.012) target = 0.0;
+    // Velocity damping opposes steering motion and reduces overshoot.
+    // It uses the same speed gain, so it cannot pull the wheel at rest.
+    constexpr double kDampingGain = 0.22;
+    constexpr double kMaxDamping = 0.30;
+    const double dampingComponent = std::clamp(
+        kDampingGain * steeringRate, -kMaxDamping, kMaxDamping);
+    double target = std::clamp(
+        -speedGain * (springComponent + dampingComponent),
+        -kMaxAutoGain, kMaxAutoGain);
+    if (std::fabs(target) < 0.006) target = 0.0;
 
     const double maxStep = 3.2 * dt; // 3.2 normalized units per second.
     const double slewed = filteredForce +
         std::clamp(target - filteredForce, -maxStep, maxStep);
     filteredForce = slewed;
 
-    // Same constant-force report as the verified manual test; automatic output is conservatively capped at 64/127.
+    // Use the full signed DFGT force range for automatic output.
     const int force = std::clamp(
-        static_cast<int>(std::lround(filteredForce * 64.0)),
+        static_cast<int>(std::lround(filteredForce * kMaxAutoForce)),
         -kMaxAutoForce, kMaxAutoForce);
 
     ++diagnosticSamples;
@@ -226,11 +345,54 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         diagnosticWindowStart = diagnosticNow;
     if (std::chrono::duration<double>(diagnosticNow - diagnosticWindowStart).count() >= 1.0) {
         fprintf(stderr,
-                "FFB AUTO DIAG: speed=%.2f steer_in=%.4f steer_filt=%.4f "
-                "steer_rate=%.4f target=%.4f force_filt=%.4f force_cmd=%d "
+                "FFB AUTO DIAG: speedometer_mps=%.2f "
+                "linear_velocity_local_mps=(%.3f,%.3f,%.3f) "
+                "angular_velocity_local_rps=(%.4f,%.4f,%.4f) "
+                "linear_acceleration_local_mps2=(%.3f,%.3f,%.3f) "
+                "angular_acceleration_local_rps2=(%.4f,%.4f,%.4f) "
+                "yaw_rate_y_rad_s=%.4f "
+                "world_heading=%.7f world_pitch=%.7f world_roll=%.7f "
+                "heading_dt_ms=%.1f heading_valid=%d "
+                "heading_rate_rad_s=%.5f local_yaw_rate_rad_s=%.5f "
+                "heading_yaw_error_rad_s=%.5f "
+                "motion_dt_ms=%.1f motion_valid=%d "
+                "dv_local_dt_mps2=(%.3f,%.3f,%.3f) "
+                "omega_cross_v_mps2=(%.3f,%.3f,%.3f) "
+                "accel_recon_plus_mps2=(%.3f,%.3f,%.3f) "
+                "accel_recon_minus_mps2=(%.3f,%.3f,%.3f) "
+                "accel_scs_mps2=(%.3f,%.3f,%.3f) "
+                "steer_in=%.4f steer_rate_per_s=%.4f speed_gain=%.4f "
+                "spring_component=%.4f damping_component=%.4f "
+                "target_norm=%.4f force_filt_norm=%.4f force_cmd_127=%d "
                 "samples=%llu zero=%llu reports=%llu reports_ok=%llu neutral=%llu "
                 "last_result=%08x\n",
-                sample.speedMps, sample.steering, filteredSteering, steeringRate,
+                sample.speedMps,
+                sample.linearVelocity[0], sample.linearVelocity[1],
+                sample.linearVelocity[2],
+                sample.angularVelocity[0], sample.angularVelocity[1],
+                sample.angularVelocity[2],
+                sample.linearAcceleration[0], sample.linearAcceleration[1],
+                sample.linearAcceleration[2],
+                sample.angularAcceleration[0], sample.angularAcceleration[1],
+                sample.angularAcceleration[2],
+                sample.angularVelocity[1] * (2.0 * 3.14159265358979323846),
+                sample.heading, sample.pitch, sample.roll,
+                diagnosticHeadingDeltaMs, diagnosticHeadingValid ? 1 : 0,
+                diagnosticHeadingRateRadS, diagnosticLocalYawRateRadS,
+                diagnosticHeadingYawErrorRadS,
+                diagnosticDeltaMs, diagnosticMotionValid ? 1 : 0,
+                diagnosticVelocityRate[0], diagnosticVelocityRate[1],
+                diagnosticVelocityRate[2],
+                diagnosticRotationTerm[0], diagnosticRotationTerm[1],
+                diagnosticRotationTerm[2],
+                diagnosticAccelerationPlus[0], diagnosticAccelerationPlus[1],
+                diagnosticAccelerationPlus[2],
+                diagnosticAccelerationMinus[0], diagnosticAccelerationMinus[1],
+                diagnosticAccelerationMinus[2],
+                sample.linearAcceleration[0], sample.linearAcceleration[1],
+                sample.linearAcceleration[2],
+                sample.steering, steeringRate, speedGain,
+                springComponent, dampingComponent,
                 target, filteredForce, force,
                 static_cast<unsigned long long>(diagnosticSamples),
                 static_cast<unsigned long long>(diagnosticZeroSamples),
@@ -243,6 +405,21 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         diagnosticNeutralReports = 0;
         diagnosticLastResult = kIOReturnSuccess;
         diagnosticWindowStart = diagnosticNow;
+
+        // Log all indexed wheel channels without assuming their physical axle order.
+        // SCS reports wheel steering in rotations and wheel angular velocity in rotations/s.
+        fprintf(stderr, "FFB WHEEL DIAG:");
+        for (size_t i = 0; i < 16; ++i) {
+            const auto &wheel = sample.wheels[i];
+            fprintf(stderr,
+                    " w%02zu{steer=%.5frot/%.1fdeg,omega=%.5frps/%.1frpm,"
+                    "ground=%u,susp=%.4fm,substance=%u}",
+                    i, wheel.steering, wheel.steering * 360.0,
+                    wheel.angularVelocity, wheel.angularVelocity * 60.0,
+                    wheel.onGround ? 1U : 0U, wheel.suspension,
+                    static_cast<unsigned int>(wheel.substance));
+        }
+        fprintf(stderr, "\n");
     }
     pthread_mutex_unlock(&ffbMutex);
 }
@@ -445,7 +622,7 @@ static bool parseHello(const char *line, const char **game)
 {
     const auto fields = splitFields(line);
     if (fields.size() != 4 || fields[0] != "HELLO" ||
-        fields[1] != "FTW_TELEMETRY" || fields[2] != "2") {
+        fields[1] != "FTW_TELEMETRY" || fields[2] != "3") {
         return false;
     }
 
@@ -463,10 +640,10 @@ static bool parseHello(const char *line, const char **game)
 static bool parseTelemetry(const char *line, TelemetrySample *sample)
 {
     constexpr size_t kWheelCount = 16;
-    constexpr size_t kExpectedFields = 19 + kWheelCount * 5 + 1;
+    constexpr size_t kExpectedFields = 22 + kWheelCount * 5 + 1;
     const auto fields = splitFields(line);
     if (fields.size() != kExpectedFields || fields[0] != "T" ||
-        fields[1] != "2") return false;
+        fields[1] != "3") return false;
 
     uint64_t sequence = 0, senderTime = 0;
     if (!parseUnsigned(fields[2].c_str(), UINT32_MAX, &sequence) ||
@@ -493,6 +670,10 @@ static bool parseTelemetry(const char *line, TelemetrySample *sample)
         if (!parseFiniteDouble(fields[cursor++].c_str(), -1000.0, 1000.0, &v))
             return false;
     }
+    if (!parseFiniteDouble(fields[cursor++].c_str(), 0.0, 1.0, &sample->heading) ||
+        !parseFiniteDouble(fields[cursor++].c_str(), -0.25, 0.25, &sample->pitch) ||
+        !parseFiniteDouble(fields[cursor++].c_str(), -0.5, 0.5, &sample->roll))
+        return false;
 
     for (auto &wheel : sample->wheels) {
         uint64_t onGround = 0, substance = 0;
@@ -830,7 +1011,7 @@ static void *clientMain(void *argument)
                         registerTelemetryClient(fd);
                         char ready[64];
                         snprintf(ready, sizeof(ready),
-                                 "READY 2 %d\n", kTelemetryMaxRateHz);
+                                 "READY 3 %d\n", kTelemetryMaxRateHz);
                         replyLine(fd, ready);
                         fprintf(stderr, "FFB IPC: persistent telemetry session (%s).\n",
                                 game);
