@@ -468,7 +468,7 @@ static void handleForce(int fd, int force)
 
     if (telemetryDiagnosticOnly) {
         pthread_mutex_unlock(&ffbMutex);
-        replyLine(fd, "ERROR diagnostic_only_mode\\n");
+        replyLine(fd, "ERROR diagnostic_only_mode\n");
     } else if (!IsNativeDFGTAvailable()) {
         replyLine(fd, "ERROR no_device\n");
     } else if (force == 0) {
@@ -920,7 +920,7 @@ static bool handleLegacyCommand(int fd, const char *request)
         pthread_mutex_lock(&ffbMutex);
         if (telemetryDiagnosticOnly && enable) {
             pthread_mutex_unlock(&ffbMutex);
-            replyLine(fd, "ERROR diagnostic_only_mode\\n");
+            replyLine(fd, "ERROR diagnostic_only_mode\n");
             return true;
         }
         telemetryFFBEnabled = enable;
