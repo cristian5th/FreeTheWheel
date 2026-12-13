@@ -147,3 +147,32 @@ For richer effects, register and validate additional SCS channels or events for 
 7. Re-run the regression checks for 900-degree range, every button, pedals, and manual `FORCE 8`/ `STOP`.
 
 No input/HID discovery, button, pedal, native-mode, or 900-degree configuration code should be changed as part of the telemetry IPC implementation.
+
+
+## Passive telemetry validation mode
+
+Launch FreeTheWheel with `--telemetry-diagnostic` to validate ETS2/ATS protocol-v3 telemetry without generating wheel force:
+
+```sh
+./FreeTheWheel --telemetry-diagnostic
+```
+
+This flag leaves native wheel setup and the telemetry IPC server available, but suppresses all FFB HID output. In this mode:
+- A telemetry connection is accepted and samples are parsed/rate-limited as usual.
+- The existing centering calculation runs only to expose candidate values in diagnostics; it does not open the wheel for force output or send force/neutral reports.
+- `FORCE` and `AUTO_FFB ON` requests are rejected; `STOP` does not write to the wheel.
+- The status response reports `auto_ffb=diagnostic`.
+- Closing the game/plugin session does not issue an FFB HID stop report.
+
+With the game running, inspect the FreeTheWheel process output:
+- `FFB AUTO DIAG: output_mode=diagnostic-only` reports sample timing, speed, local velocity/acceleration, angular motion, orientation, derived heading/motion rates, steering and the calculated candidate force.
+- `FFB WHEEL DIAG` reports all 16 indexed wheel slots: steering, angular velocity, ground contact, suspension deflection and substance ID.
+- The plugin's game log reports initialization, missing indexed wheel channel registrations, connection state and periodic frame/speed updates.
+
+Important interpretation:
+- A successful SCS channel registration does not prove that the game is delivering changing values. Compare callback-driven values while parked, steering, moving and crossing different surfaces.
+- Wheel slots can be unused or retain their initialized defaults. Do not treat all 16 slots as physical wheels until their values and indices are identified empirically.
+- If the plugin logs that some indexed wheel channels are unavailable, record that warning. Base vehicle channels remain independently registered.
+- A quiet wheel diagnostic line or constant value is not proof of a working channel; compare several driving conditions and repeat the capture in ATS separately.
+
+The diagnostic mode is temporary tooling. Normal launch without the flag retains the existing automatic-centering behaviour.
