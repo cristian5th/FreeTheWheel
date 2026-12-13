@@ -28,6 +28,7 @@ static bool ffbSessionOpen = false;
 static bool ffbActive = false;
 static bool telemetryOutputActive = false;
 static bool telemetryFFBEnabled = false;
+static bool telemetryDiagnosticOnly = false;
 static double filteredForce = 0.0;
 static bool telemetryFilterInitialized = false;
 static std::chrono::steady_clock::time_point previousTelemetryTime{};
@@ -145,7 +146,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     static IOReturn diagnosticLastResult = kIOReturnSuccess;
 
     pthread_mutex_lock(&ffbMutex);
-    if (!telemetryFFBEnabled || !sample.driving) {
+    if ((!telemetryFFBEnabled && !telemetryDiagnosticOnly) || !sample.driving) {
         if (telemetryOutputActive &&
             neutralizeTelemetryEffectLocked() != kIOReturnSuccess)
             (void)sendStopLocked();
@@ -304,29 +305,33 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     if (force == 0) ++diagnosticZeroSamples;
 
     IOReturn result = kIOReturnSuccess;
-    if (force == 0) {
-        if (telemetryOutputActive) {
-            result = neutralizeTelemetryEffectLocked();
-            ++diagnosticNeutralReports;
-            diagnosticLastResult = result;
-        }
-    } else {
-        if (!IsNativeDFGTAvailable()) {
-            result = kIOReturnNoDevice;
-        } else if (!ffbSessionOpen) {
-            result = OpenNativeDFGTDeviceShared();
-            if (result == kIOReturnSuccess) ffbSessionOpen = true;
-        }
-        if (result == kIOReturnSuccess) {
-            const UInt8 report[7] = {
-                0x11, 0x08, static_cast<UInt8>(0x80 + force), 0x80, 0, 0, 0
-            };
-            ++diagnosticForceReports;
-            result = SendNativeDFGTOutputReport(report, 7);
-            diagnosticLastResult = result;
+    // Diagnostic-only mode still computes and logs the candidate force, but
+    // deliberately skips every HID output operation.
+    if (!telemetryDiagnosticOnly) {
+        if (force == 0) {
+            if (telemetryOutputActive) {
+                result = neutralizeTelemetryEffectLocked();
+                ++diagnosticNeutralReports;
+                diagnosticLastResult = result;
+            }
+        } else {
+            if (!IsNativeDFGTAvailable()) {
+                result = kIOReturnNoDevice;
+            } else if (!ffbSessionOpen) {
+                result = OpenNativeDFGTDeviceShared();
+                if (result == kIOReturnSuccess) ffbSessionOpen = true;
+            }
             if (result == kIOReturnSuccess) {
-                ++diagnosticForceSuccesses;
-                ffbActive = telemetryOutputActive = true;
+                const UInt8 report[7] = {
+                    0x11, 0x08, static_cast<UInt8>(0x80 + force), 0x80, 0, 0, 0
+                };
+                ++diagnosticForceReports;
+                result = SendNativeDFGTOutputReport(report, 7);
+                diagnosticLastResult = result;
+                if (result == kIOReturnSuccess) {
+                    ++diagnosticForceSuccesses;
+                    ffbActive = telemetryOutputActive = true;
+                }
             }
         }
     }
@@ -345,7 +350,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         diagnosticWindowStart = diagnosticNow;
     if (std::chrono::duration<double>(diagnosticNow - diagnosticWindowStart).count() >= 1.0) {
         fprintf(stderr,
-                "FFB AUTO DIAG: speedometer_mps=%.2f "
+                "FFB AUTO DIAG: output_mode=%s speedometer_mps=%.2f "
                 "linear_velocity_local_mps=(%.3f,%.3f,%.3f) "
                 "angular_velocity_local_rps=(%.4f,%.4f,%.4f) "
                 "linear_acceleration_local_mps2=(%.3f,%.3f,%.3f) "
@@ -366,6 +371,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 "target_norm=%.4f force_filt_norm=%.4f force_cmd_127=%d "
                 "samples=%llu zero=%llu reports=%llu reports_ok=%llu neutral=%llu "
                 "last_result=%08x\n",
+                telemetryDiagnosticOnly ? "diagnostic-only" : "force-feedback",
                 sample.speedMps,
                 sample.linearVelocity[0], sample.linearVelocity[1],
                 sample.linearVelocity[2],
@@ -460,7 +466,10 @@ static void handleForce(int fd, int force)
     telemetryFFBEnabled = false;
     resetTelemetryFilterLocked();
 
-    if (!IsNativeDFGTAvailable()) {
+    if (telemetryDiagnosticOnly) {
+        pthread_mutex_unlock(&ffbMutex);
+        replyLine(fd, "ERROR diagnostic_only_mode\\n");
+    } else if (!IsNativeDFGTAvailable()) {
         replyLine(fd, "ERROR no_device\n");
     } else if (force == 0) {
         IOReturn stopResult = sendStopLocked();
@@ -803,14 +812,16 @@ static bool registerTelemetryClient(int fd)
         shutdown(previous, SHUT_RDWR);
     }
 
-    // A valid game telemetry connection is the automatic FFB enable event.
-    // Neutralize any previous effect first, then arm force output for new samples.
+    // A valid game telemetry connection starts sampling. In diagnostic-only
+    // mode the force calculation is logged but HID output remains disabled.
     stopTelemetryOutput();
     pthread_mutex_lock(&ffbMutex);
-    telemetryFFBEnabled = true;
+    telemetryFFBEnabled = !telemetryDiagnosticOnly;
     resetTelemetryFilterLocked();
     pthread_mutex_unlock(&ffbMutex);
-    fprintf(stderr, "FFB IPC: automatic force feedback enabled by telemetry connection.\n");
+    fprintf(stderr, telemetryDiagnosticOnly
+        ? "FFB IPC: telemetry diagnostic-only mode; HID force output suppressed.\n"
+        : "FFB IPC: automatic force feedback enabled by telemetry connection.\n");
     return true;
 }
 
@@ -831,7 +842,7 @@ static bool handleLegacyCommand(int fd, const char *request)
                  deviceAvailable ? "retained" : "unavailable",
                  deviceOpen ? "yes" : "no",
                  active ? "active" : "stopped", kMaxForce,
-                 telemetryFFBEnabled ? "enabled" : "disabled");
+                 telemetryDiagnosticOnly ? "diagnostic" : (telemetryFFBEnabled ? "enabled" : "disabled"));
         pthread_mutex_unlock(&ffbMutex);
 
         pthread_mutex_lock(&telemetryMutex);
@@ -907,6 +918,11 @@ static bool handleLegacyCommand(int fd, const char *request)
                strcmp(request, "AUTO_FFB OFF") == 0) {
         const bool enable = strcmp(request, "AUTO_FFB ON") == 0;
         pthread_mutex_lock(&ffbMutex);
+        if (telemetryDiagnosticOnly && enable) {
+            pthread_mutex_unlock(&ffbMutex);
+            replyLine(fd, "ERROR diagnostic_only_mode\\n");
+            return true;
+        }
         telemetryFFBEnabled = enable;
         resetTelemetryFilterLocked();
         IOReturn result = enable ? kIOReturnSuccess : sendStopLocked();
@@ -1151,8 +1167,9 @@ static void *serverMain(void *)
     return nullptr;
 }
 
-bool StartFFBIPCServer()
+bool StartFFBIPCServer(bool diagnosticOnly)
 {
+    telemetryDiagnosticOnly = diagnosticOnly;
     pthread_t thread;
     int result = pthread_create(&thread, nullptr, serverMain, nullptr);
     if (result != 0) {
