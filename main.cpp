@@ -100,6 +100,13 @@ static void ReconnectMagicTrackpad()
 
 int main(int argc, const char * argv[])
 {
+    bool diagnosticOnly = false;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--telemetry-diagnostic") == 0) {
+            diagnosticOnly = true;
+        }
+    }
+
 	printf("================================================================================\n");
 	printf("=                               Free The Wheel (FTW)                           =\n");
 	printf("=                             © Feral Interactive 2012                         =\n");
@@ -150,8 +157,11 @@ int main(int argc, const char * argv[])
         ReconnectMagicTrackpad();
     }
 
-    if (configMode == DeviceModeFull && !StartFFBIPCServer()) {
+    if (configMode == DeviceModeFull && !StartFFBIPCServer(diagnosticOnly)) {
         fprintf(stderr, "Warning: FFB IPC server could not be started.\n");
+    }
+    if (diagnosticOnly) {
+        printf("Telemetry diagnostic-only mode: wheel force output is suppressed.\n");
     }
     printf("FreeTheWheel is running. Press ENTER to exit.\n");
 	getchar();
