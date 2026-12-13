@@ -252,18 +252,22 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     steeringPrevious = steering;
     steeringPreviousValid = true;
 
-    constexpr double kSteeringDeadband = 0.015;
-    constexpr double kEngagementRange = 0.10;
-    const double steeringMagnitude = std::max(
-        0.0, std::fabs(steering) - kSteeringDeadband);
-    const double engagement = std::clamp(
-        steeringMagnitude / kEngagementRange, 0.0, 1.0);
-    const double smoothEngagement =
-        engagement * engagement * (3.0 - 2.0 * engagement);
+    // A proportional virtual steering spring: force grows with steering
+    // angle instead of switching to full magnitude after a small movement.
+    // The deadband suppresses input noise; full spring travel is reached at
+    // 0.35 normalized steering input.
+    constexpr double kSteeringDeadband = 0.012;
+    constexpr double kSteeringFullScale = 0.35;
+    const double springMagnitude = std::clamp(
+        (std::fabs(steering) - kSteeringDeadband) /
+            (kSteeringFullScale - kSteeringDeadband),
+        0.0, 1.0);
+    const double springComponent =
+        std::copysign(springMagnitude, steering);
 
-    // Road-speed-dependent virtual aligning torque. Below walking speed
-    // there is no simulated self-aligning force: a stationary truck must not
-    // pull the wheel to either stop. Gain rises smoothly with road speed.
+    // No aligning force while stationary. Once moving, the gain rises more
+    // strongly at low road speeds than the previous curve, then approaches
+    // its maximum progressively.
     constexpr double kForceStartSpeed = 0.5;  // m/s
     constexpr double kFullForceSpeed = 27.0;  // m/s
     constexpr double kMaxAutoGain = 0.55;
@@ -273,14 +277,12 @@ static void applyTelemetryForce(const TelemetrySample &sample)
             (kFullForceSpeed - kForceStartSpeed),
         0.0, 1.0);
     const double speedGain =
-        kMaxAutoGain * std::pow(speedFraction, 0.70);
+        kMaxAutoGain * std::pow(speedFraction, 0.55);
 
-    // Damping opposes steering motion and is scaled by the same road-speed
-    // gain, so neither spring nor damper can generate force while stationary.
-    constexpr double kDampingGain = 0.12;
-    constexpr double kMaxDamping = 0.25;
-    const double springComponent =
-        std::copysign(smoothEngagement, steering);
+    // Velocity damping opposes steering motion and reduces overshoot.
+    // It uses the same speed gain, so it cannot pull the wheel at rest.
+    constexpr double kDampingGain = 0.22;
+    constexpr double kMaxDamping = 0.30;
     const double dampingComponent = std::clamp(
         kDampingGain * steeringRate, -kMaxDamping, kMaxDamping);
     double target = std::clamp(
