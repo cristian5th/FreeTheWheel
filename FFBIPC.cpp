@@ -261,21 +261,32 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     const double smoothEngagement =
         engagement * engagement * (3.0 - 2.0 * engagement);
 
-    // Stronger steering effort at parking speeds, tapering gently as road
-    // speed rises. This is intentionally bounded to protect against runaway.
+    // Road-speed-dependent virtual aligning torque. Below walking speed
+    // there is no simulated self-aligning force: a stationary truck must not
+    // pull the wheel to either stop. Gain rises smoothly with road speed.
+    constexpr double kForceStartSpeed = 0.5;  // m/s
+    constexpr double kFullForceSpeed = 27.0;  // m/s
+    constexpr double kMaxAutoGain = 0.55;
     const double speed = std::fabs(sample.speedMps);
-    const double speedFraction = std::clamp(speed / 30.0, 0.0, 1.0);
-    const double speedGain = 0.68 - 0.20 * std::pow(speedFraction, 0.65);
+    const double speedFraction = std::clamp(
+        (speed - kForceStartSpeed) /
+            (kFullForceSpeed - kForceStartSpeed),
+        0.0, 1.0);
+    const double speedGain =
+        kMaxAutoGain * std::pow(speedFraction, 0.70);
 
-    constexpr double kDampingGain = 0.035;
-    constexpr double kMaxAutoGain = 0.62;
+    // Damping opposes steering motion and is scaled by the same road-speed
+    // gain, so neither spring nor damper can generate force while stationary.
+    constexpr double kDampingGain = 0.12;
+    constexpr double kMaxDamping = 0.25;
     const double springComponent =
         std::copysign(smoothEngagement, steering);
-    const double dampingComponent = kDampingGain * steeringRate;
+    const double dampingComponent = std::clamp(
+        kDampingGain * steeringRate, -kMaxDamping, kMaxDamping);
     double target = std::clamp(
-        -speedGain * springComponent - dampingComponent,
+        -speedGain * (springComponent + dampingComponent),
         -kMaxAutoGain, kMaxAutoGain);
-    if (std::fabs(target) < 0.008) target = 0.0;
+    if (std::fabs(target) < 0.006) target = 0.0;
 
     const double maxStep = 3.2 * dt; // 3.2 normalized units per second.
     const double slewed = filteredForce +
