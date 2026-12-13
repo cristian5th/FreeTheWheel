@@ -256,7 +256,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     // angle instead of switching to full magnitude after a small movement.
     // The deadband suppresses input noise; full spring travel is reached at
     // 0.22 normalized steering input.
-    constexpr double kSteeringDeadband = 0.012;
+    constexpr double kSteeringDeadband = 0.008;
     constexpr double kSteeringFullScale = 0.22;
     const double springMagnitude = std::clamp(
         (std::fabs(steering) - kSteeringDeadband) /
