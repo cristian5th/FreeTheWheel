@@ -100,6 +100,13 @@ static void ReconnectMagicTrackpad()
 
 int main(int argc, const char * argv[])
 {
+    bool diagnosticOnly = false;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--telemetry-diagnostic") == 0) {
+            diagnosticOnly = true;
+        }
+    }
+
 	printf("================================================================================\n");
 	printf("=                               Free The Wheel (FTW)                           =\n");
 	printf("=                             © Feral Interactive 2012                         =\n");
@@ -128,30 +135,40 @@ int main(int argc, const char * argv[])
         printf("================================================================================\n");
 	}
 
-	switch (configMode) {
-		case DeviceModeFull:
-			printf("Looking for supported wheels to enable in NATIVE mode. . .\n\n");
-			break;
-			
-		case DeviceModeStandard:
-			printf("Returning wheels to RESTRICTED (Default) mode  . . .\n\n");
-			break;
-			
-		case DeviceModeInfoOnly:
-			printf("Displaying list of supported wheels:\n\n");
-			break;
-	}
-	ConfigAllDevices(configMode);
-	printf("\nDone.\n");
+    if (diagnosticOnly && configMode == DeviceModeFull) {
+        printf("Telemetry diagnostic-only mode: native wheel configuration and input are enabled; force output is disabled.\n");
+    }
 
-    // Run only after the native DFGT has been detected and retained.
-    // This optional Bluetooth recovery step does not touch wheel HID or input.
+    switch (configMode) {
+        case DeviceModeFull:
+            printf("Looking for supported wheels to enable in NATIVE mode. . .\n\n");
+            break;
+
+        case DeviceModeStandard:
+            printf("Returning wheels to RESTRICTED (Default) mode  . . .\n\n");
+            break;
+
+        case DeviceModeInfoOnly:
+            printf("Displaying list of supported wheels:\n\n");
+            break;
+    }
+    ConfigAllDevices(configMode);
+    printf("\nDone.\n");
+
+    // Preserve normal Bluetooth recovery in diagnostic mode too, but only
+    // reconnect the explicitly configured Magic Trackpad after native DFGT detection.
     if (configMode == DeviceModeFull && IsNativeDFGTAvailable()) {
         ReconnectMagicTrackpad();
     }
 
-    if (configMode == DeviceModeFull && !StartFFBIPCServer()) {
-        fprintf(stderr, "Warning: FFB IPC server could not be started.\n");
+    if (configMode == DeviceModeFull) {
+        if (StartFFBIPCServer(diagnosticOnly)) {
+            if (diagnosticOnly) {
+                printf("Telemetry diagnostic server started; wheel input is enabled and no force will be sent.\n");
+            }
+        } else {
+            fprintf(stderr, "Warning: FFB IPC server could not be started.\n");
+        }
     }
     printf("FreeTheWheel is running. Press ENTER to exit.\n");
 	getchar();

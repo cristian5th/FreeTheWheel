@@ -22,7 +22,7 @@
 // Legacy FORCE remains short-lived and is protected by a 2-second watchdog.
 // Telemetry sessions are neutralized on pause/stop, disconnect, or >300 ms
 // without a valid sample. The DFGT HID remains owned by FreeTheWheel only.
-bool StartFFBIPCServer();
+bool StartFFBIPCServer(bool diagnosticOnly = false);
 const char *FFBIPCSocketPath();
 
 #endif
