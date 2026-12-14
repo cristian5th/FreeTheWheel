@@ -267,7 +267,13 @@ bool ConfigAllDevices(const DeviceMode mode)
 
     if (mode == DeviceModeFull && changed) RetainNativeDFGTIfPresent();
 
-    printf("Succeeded after %i tries.", tryCount);
+    if (changed) {
+        printf("Successfully configured a supported device after %i tries.", tryCount);
+    } else if (mode == DeviceModeFull) {
+        printf("No supported wheel was configured after %i attempts.", tryCount);
+    } else {
+        printf("No device configuration changes were made after %i attempts.", tryCount);
+    }
 
 	return changed;
 }
