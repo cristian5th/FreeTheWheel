@@ -67,11 +67,11 @@ Socket path:
 
 `~/Library/Application Support/FreeTheWheel/ffb.sock`
 
-The IPC interface supports `PING`, `STATUS`, `FORCE -127..127`, `STOP`, and `AUTO_FFB ON|OFF`. A valid protocol-v3 telemetry session from ETS2 or ATS enables automatic centering. The plugin sends vehicle motion, world orientation, and indexed wheel telemetry at up to 100 Hz. Stale telemetry (more than 300 ms), pause, stop, or disconnect neutralizes the automatic effect. The legacy manual force command has a 2-second watchdog.
+The IPC interface supports `PING`, `STATUS`, `FORCE -127..127`, `STOP`, `AUTO_FFB ON|OFF`, and the independent `SUSPENSION_FFB ON|OFF` switch. A valid protocol-v3 telemetry session from ETS2 or ATS enables automatic centering. The plugin sends vehicle motion, world orientation, and indexed wheel telemetry at up to 100 Hz. Stale telemetry (more than 300 ms), pause, stop, or disconnect neutralizes the automatic effect. The legacy manual force command has a 2-second watchdog.
 
 ### Current verified automatic-centering model
 
-The current model provides a speed-dependent virtual steering spring with steering-rate damping. It is **not yet full tyre-force feedback** and does not yet generate road-surface, suspension, bump, slip, or collision vibrations.
+The verified centering model provides a speed-dependent virtual steering spring with steering-rate damping. It is **not full tyre-force feedback**. The `suspension-bumps` development branch adds a separate, low-amplitude experimental suspension transient; it is not yet physically validated and does not represent continuous road texture, tyre slip, or collisions.
 
 - No automatic centering force while stationary; force begins above 0.5 m/s.
 - Steering deadband: 0.008 normalized input.
@@ -82,6 +82,20 @@ The current model provides a speed-dependent virtual steering spring with steeri
 - Automatic centering starts when valid game telemetry connects; manual `AUTO_FFB ON|OFF` remains available to control it.
 
 This model has been physically tested with the Driving Force GT in ETS2. The steering-centering response increases with speed, remains neutral at standstill, and the final test log reported 5,567 successful force reports out of 5,567. The result is a tested baseline, not a claim that every possible game situation or ATS configuration has been validated.
+
+### Experimental suspension transient (development branch)
+
+The first additional effect estimates per-wheel suspension-deflection rate from consecutive protocol-v3 samples. The strongest indexed wheel signal can trigger a short alternating pulse; wheel order and axle identity are not assumed.
+
+- Trigger threshold: 0.18 m/s suspension-deflection rate.
+- Minimum vehicle speed: 1.0 m/s.
+- Trigger cooldown: 110 ms; pulse decay time constant: 140 ms.
+- Maximum pulse contribution: 0.12 normalized force (about 15/127).
+- The pulse is added to the existing steering spring before its existing slew limiter and shares the existing ±0.70 automatic-force budget.
+- It is enabled by default on this development branch. Use `SUSPENSION_FFB OFF` to isolate the original centering feel, or `SUSPENSION_FFB ON` to re-enable it. `STATUS` reports its state.
+- Diagnostics include the number of detected wheel slots, peak suspension rate, pulse level and event count.
+
+This is a deliberately conservative first implementation. The SCS sample stream is currently observed at roughly 12–18 Hz in the validated ETS2 capture, so it can produce low-rate transient feedback but cannot reproduce high-frequency road texture. Physical testing on bumps and smooth roads is still required before treating the effect as validated.
 
 ### Passive telemetry diagnostic mode
 
