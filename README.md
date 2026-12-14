@@ -109,7 +109,7 @@ The mode preserves native wheel setup and telemetry reception, but suppresses al
 
 ### Development roadmap: additional force-feedback effects
 
-Keep the verified centering model unchanged while adding each new effect independently on the `ffb-development` branch. Proposed order:
+Keep the verified centering model unchanged while adding each new effect independently on its dedicated development branch (the current branch is `suspension-bumps`). Proposed order:
 
 1. **Telemetry validation and baselines** — confirm the protocol-v3 wheel, suspension, vehicle-motion, and world-orientation channels in both ETS2 and ATS; record clean baseline logs.
 2. **Suspension and road-surface response** — derive low-amplitude, filtered vertical vibration from suspension deflection and wheel-ground/substance data. Start with one axle/wheel signal and verify its scale and sign.
