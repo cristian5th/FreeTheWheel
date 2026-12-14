@@ -135,33 +135,42 @@ int main(int argc, const char * argv[])
         printf("================================================================================\n");
 	}
 
-	switch (configMode) {
-		case DeviceModeFull:
-			printf("Looking for supported wheels to enable in NATIVE mode. . .\n\n");
-			break;
-			
-		case DeviceModeStandard:
-			printf("Returning wheels to RESTRICTED (Default) mode  . . .\n\n");
-			break;
-			
-		case DeviceModeInfoOnly:
-			printf("Displaying list of supported wheels:\n\n");
-			break;
-	}
-	ConfigAllDevices(configMode);
-	printf("\nDone.\n");
+    if (diagnosticOnly && configMode == DeviceModeFull) {
+        // Telemetry validation is independent of wheel presence and must not
+        // run HID discovery, configure the wheel, or reconnect Bluetooth devices.
+        printf("Telemetry diagnostic-only mode: HID configuration and wheel force output are disabled.\n");
+    } else {
+        switch (configMode) {
+            case DeviceModeFull:
+                printf("Looking for supported wheels to enable in NATIVE mode. . .\n\n");
+                break;
 
-    // Run only after the native DFGT has been detected and retained.
-    // This optional Bluetooth recovery step does not touch wheel HID or input.
-    if (configMode == DeviceModeFull && IsNativeDFGTAvailable()) {
-        ReconnectMagicTrackpad();
+            case DeviceModeStandard:
+                printf("Returning wheels to RESTRICTED (Default) mode  . . .\n\n");
+                break;
+
+            case DeviceModeInfoOnly:
+                printf("Displaying list of supported wheels:\n\n");
+                break;
+        }
+        ConfigAllDevices(configMode);
+        printf("\nDone.\n");
+
+        // Run only after the native DFGT has been detected and retained.
+        // This optional Bluetooth recovery step does not touch wheel HID or input.
+        if (configMode == DeviceModeFull && IsNativeDFGTAvailable()) {
+            ReconnectMagicTrackpad();
+        }
     }
 
-    if (configMode == DeviceModeFull && !StartFFBIPCServer(diagnosticOnly)) {
-        fprintf(stderr, "Warning: FFB IPC server could not be started.\n");
-    }
-    if (diagnosticOnly) {
-        printf("Telemetry diagnostic-only mode: wheel force output is suppressed.\n");
+    if (configMode == DeviceModeFull) {
+        if (StartFFBIPCServer(diagnosticOnly)) {
+            if (diagnosticOnly) {
+                printf("Telemetry diagnostic server started; no wheel is required and no force will be sent.\n");
+            }
+        } else {
+            fprintf(stderr, "Warning: FFB IPC server could not be started.\n");
+        }
     }
     printf("FreeTheWheel is running. Press ENTER to exit.\n");
 	getchar();
