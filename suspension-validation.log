@@ -1,0 +1,23 @@
+================================================================================
+=                               Free The Wheel (FTW)                           =
+=                             © Feral Interactive 2012                         =
+=    This program comes with ABSOLUTELY NO WARRANTY; This is free software,    =
+=            You are welcome to redistribute it under certain conditions,      =
+=                            Released under GNU License                        =
+================================================================================
+Telemetry diagnostic-only mode: native wheel configuration and input are enabled; force output is disabled.
+Looking for supported wheels to enable in NATIVE mode. . .
+
+Warning: IOHIDManagerOpen returned (e00002c7); continuing with device enumeration.
+Logitech Driving Force GT Native mode enabled.
+Calibrated 900 degree wheel movement. (VendorID/DeviceID c29a046d)
+Opened scheduled shared DFGT discovery manager.
+Retained native Logitech DFGT HID reference (VID 046D, PID C29A).
+Successfully configured a supported device after 1 tries.
+Done.
+Reconnecting the configured Magic Trackpad only...
+Magic Trackpad reconnected; other Bluetooth devices were not changed.
+Telemetry diagnostic server started; wheel input is enabled and no force will be sent.
+FreeTheWheel is running. Press ENTER to exit.
+FFB IPC listening at /Users/cralvarez/Library/Application Support/FreeTheWheel/ffb.sock
+^[
