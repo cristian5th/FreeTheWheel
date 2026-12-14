@@ -328,7 +328,10 @@ static void applyTelemetryForce(const TelemetrySample &sample)
             std::fabs(wheel.suspension) > 0.00001 ||
             std::fabs(wheel.angularVelocity) > 0.0001 ||
             std::fabs(wheel.steering) > 0.0001;
-        if (!wheelPresent) {
+        // Only use deflection while the wheel is actually in contact.
+        // On landing, seed a fresh baseline instead of treating the airborne
+        // interval as a suspension impact.
+        if (!wheelPresent || !wheel.onGround) {
             previousWheelSuspensionValid[i] = false;
             continue;
         }
