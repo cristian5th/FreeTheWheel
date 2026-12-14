@@ -136,24 +136,24 @@ int main(int argc, const char * argv[])
 	}
 
     if (diagnosticOnly && configMode == DeviceModeFull) {
-        printf("Telemetry diagnostic-only mode: native wheel configuration and input are enabled; force output is disabled.\\n");
+        printf("Telemetry diagnostic-only mode: native wheel configuration and input are enabled; force output is disabled.\n");
     }
 
     switch (configMode) {
         case DeviceModeFull:
-            printf("Looking for supported wheels to enable in NATIVE mode. . .\\n\\n");
+            printf("Looking for supported wheels to enable in NATIVE mode. . .\n\n");
             break;
 
         case DeviceModeStandard:
-            printf("Returning wheels to RESTRICTED (Default) mode  . . .\\n\\n");
+            printf("Returning wheels to RESTRICTED (Default) mode  . . .\n\n");
             break;
 
         case DeviceModeInfoOnly:
-            printf("Displaying list of supported wheels:\\n\\n");
+            printf("Displaying list of supported wheels:\n\n");
             break;
     }
     ConfigAllDevices(configMode);
-    printf("\\nDone.\\n");
+    printf("\nDone.\n");
 
     // Preserve normal Bluetooth recovery in diagnostic mode too, but only
     // reconnect the explicitly configured Magic Trackpad after native DFGT detection.
@@ -164,10 +164,10 @@ int main(int argc, const char * argv[])
     if (configMode == DeviceModeFull) {
         if (StartFFBIPCServer(diagnosticOnly)) {
             if (diagnosticOnly) {
-                printf("Telemetry diagnostic server started; wheel input is enabled and no force will be sent.\\n");
+                printf("Telemetry diagnostic server started; wheel input is enabled and no force will be sent.\n");
             }
         } else {
-            fprintf(stderr, "Warning: FFB IPC server could not be started.\\n");
+            fprintf(stderr, "Warning: FFB IPC server could not be started.\n");
         }
     }
     printf("FreeTheWheel is running. Press ENTER to exit.\n");
