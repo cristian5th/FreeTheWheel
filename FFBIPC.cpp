@@ -497,7 +497,8 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 "steer_in=%.4f steer_rate_per_s=%.4f speed_gain=%.4f "
                 "spring_component=%.4f damping_component=%.4f "
                 "spring_target_norm=%.4f suspension_enabled=%d suspension_wheels=%zu "
-                "suspension_peak_rate_mps=%.3f suspension_contact=%d "
+                "suspension_peak_rate_mps=%.3f suspension_rate_threshold_mps=%.3f "
+                "suspension_corroborating_wheels=%zu suspension_contact=%d "
                 "suspension_pulse_norm=%.4f suspension_events=%llu "
                 "target_norm=%.4f force_filt_norm=%.4f force_cmd_127=%d "
                 "samples=%llu zero=%llu reports=%llu reports_ok=%llu neutral=%llu "
@@ -532,6 +533,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 springComponent, dampingComponent,
                 springTarget, suspensionFFBEnabled ? 1 : 0,
                 suspensionWheelCount, suspensionPeakRate,
+                suspensionRateThreshold, suspensionCorroboratingWheels,
                 suspensionContactImpact ? 1 : 0, suspensionPulse,
                 static_cast<unsigned long long>(diagnosticSuspensionEvents),
                 target, filteredForce, force,
