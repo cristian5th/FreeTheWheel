@@ -87,10 +87,10 @@ This model has been physically tested with the Driving Force GT in ETS2. The ste
 
 The suspension effect estimates per-wheel deflection rate from consecutive protocol-v3 samples and also detects a wheel regaining ground contact after an airborne sample. It uses the strongest indexed wheel signal; wheel order and axle identity are not assumed.
 
-- Deflection-rate trigger threshold: 0.06 m/s.
+- Deflection-rate trigger threshold: 0.08 m/s.
 - Minimum vehicle speed: 1.0 m/s.
 - Trigger cooldown: 90 ms; pulse decay time constant: 220 ms.
-- Maximum rate-derived pulse: 0.18 normalized force. A detected landing produces a bounded pulse of at least 0.10.
+- Rate-derived pulse: 0.06–0.18 normalized force. A detected landing produces a bounded pulse of at least 0.10.
 - The steering spring retains its original slew limiter and coefficients. The suspension pulse is mixed after the spring filter so a short transient is not smoothed away; the combined output remains clamped to the existing ±0.70 automatic-force budget.
 - It is enabled by default on this development branch. Use `SUSPENSION_FFB OFF` to isolate the original centering feel, or `SUSPENSION_FFB ON` to re-enable it. `STATUS` reports its state.
 - Diagnostics separate spring target, wheel count, peak suspension rate, ground-contact transition, suspension pulse, combined target and final force command.
