@@ -322,12 +322,20 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     // Estimate per-wheel suspension velocity from successive protocol-v3
     // samples. Keep wheel-ground state across airborne samples so a landing
     // can produce a separate, bounded impact pulse.
-    constexpr double kSuspensionRateThreshold = 0.08; // m/s
-    constexpr double kSuspensionPulseDecaySeconds = 0.22;
-    constexpr double kSuspensionCooldownSeconds = 0.09;
+    // Raise the rate threshold with road speed: small suspension motion at
+    // motorway speed is common and must not be mistaken for a discrete bump.
+    // A single wheel needs a strong transient; a smaller event is accepted
+    // only when at least two wheel slots corroborate it in the same sample.
+    const double suspensionRateThreshold =
+        std::clamp(0.16 + speed * 0.010, 0.16, 0.42); // m/s
+    const double suspensionCorroborationThreshold =
+        suspensionRateThreshold * 0.60;
+    constexpr double kSuspensionPulseDecaySeconds = 0.16;
+    constexpr double kSuspensionCooldownSeconds = 0.12;
     constexpr double kMaxSuspensionPulse = 0.18;
     double suspensionPeakRate = 0.0;
     size_t suspensionWheelCount = 0;
+    size_t suspensionCorroboratingWheels = 0;
     bool suspensionContactImpact = false;
     suspensionPulse *= std::exp(-dt / kSuspensionPulseDecaySeconds);
 
@@ -358,10 +366,11 @@ static void applyTelemetryForce(const TelemetrySample &sample)
 
         ++suspensionWheelCount;
         if (previousWheelSuspensionValid[i]) {
-            const double suspensionRate =
-                (wheel.suspension - previousWheelSuspension[i]) / dt;
-            suspensionPeakRate =
-                std::max(suspensionPeakRate, std::fabs(suspensionRate));
+            const double suspensionRate = std::fabs(
+                (wheel.suspension - previousWheelSuspension[i]) / dt);
+            suspensionPeakRate = std::max(suspensionPeakRate, suspensionRate);
+            if (suspensionRate >= suspensionCorroborationThreshold)
+                ++suspensionCorroboratingWheels;
         }
         previousWheelSuspension[i] = wheel.suspension;
         previousWheelSuspensionValid[i] = true;
@@ -370,14 +379,18 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     if (!suspensionFFBEnabled) {
         suspensionPulse = 0.0;
     } else if (speed >= 1.0 &&
-               (suspensionPeakRate > kSuspensionRateThreshold ||
+               (suspensionPeakRate > suspensionRateThreshold ||
+                (suspensionCorroboratingWheels >= 2 &&
+                 suspensionPeakRate > suspensionCorroborationThreshold) ||
                 suspensionContactImpact)) {
         const bool cooldownElapsed = !suspensionLastTriggerValid ||
             std::chrono::duration<double>(now - suspensionLastTrigger).count() >=
                 kSuspensionCooldownSeconds;
         if (cooldownElapsed) {
+            const double rateExcess = std::max(
+                0.0, suspensionPeakRate - suspensionRateThreshold);
             const double ratePulse = std::clamp(
-                0.06 + (suspensionPeakRate - kSuspensionRateThreshold) * 0.45,
+                0.06 + rateExcess * 0.45,
                 0.06, kMaxSuspensionPulse);
             // A wheel regaining ground contact is a discrete landing cue.
             // Keep it bounded and at least as strong as a small rate transient.
