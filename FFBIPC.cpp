@@ -322,7 +322,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     // Estimate per-wheel suspension velocity from successive protocol-v3
     // samples. Keep wheel-ground state across airborne samples so a landing
     // can produce a separate, bounded impact pulse.
-    constexpr double kSuspensionRateThreshold = 0.06; // m/s
+    constexpr double kSuspensionRateThreshold = 0.08; // m/s
     constexpr double kSuspensionPulseDecaySeconds = 0.22;
     constexpr double kSuspensionCooldownSeconds = 0.09;
     constexpr double kMaxSuspensionPulse = 0.18;
@@ -377,8 +377,8 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 kSuspensionCooldownSeconds;
         if (cooldownElapsed) {
             const double ratePulse = std::clamp(
-                (suspensionPeakRate - kSuspensionRateThreshold) * 0.30,
-                0.0, kMaxSuspensionPulse);
+                0.06 + (suspensionPeakRate - kSuspensionRateThreshold) * 0.45,
+                0.06, kMaxSuspensionPulse);
             // A wheel regaining ground contact is a discrete landing cue.
             // Keep it bounded and at least as strong as a small rate transient.
             const double pulseMagnitude = suspensionContactImpact
