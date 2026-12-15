@@ -85,17 +85,17 @@ This model has been physically tested with the Driving Force GT in ETS2. The ste
 
 ### Experimental suspension transient (development branch)
 
-The first additional effect estimates per-wheel suspension-deflection rate from consecutive protocol-v3 samples. The strongest indexed wheel signal can trigger a short alternating pulse; wheel order and axle identity are not assumed.
+The suspension effect estimates per-wheel deflection rate from consecutive protocol-v3 samples and also detects a wheel regaining ground contact after an airborne sample. It uses the strongest indexed wheel signal; wheel order and axle identity are not assumed.
 
-- Trigger threshold: 0.18 m/s suspension-deflection rate.
+- Deflection-rate trigger threshold: 0.06 m/s.
 - Minimum vehicle speed: 1.0 m/s.
-- Trigger cooldown: 110 ms; pulse decay time constant: 140 ms.
-- Maximum pulse contribution: 0.12 normalized force (about 15/127).
-- The pulse is added to the existing steering spring before its existing slew limiter and shares the existing ±0.70 automatic-force budget.
+- Trigger cooldown: 90 ms; pulse decay time constant: 220 ms.
+- Maximum rate-derived pulse: 0.18 normalized force. A detected landing produces a bounded pulse of at least 0.10.
+- The steering spring retains its original slew limiter and coefficients. The suspension pulse is mixed after the spring filter so a short transient is not smoothed away; the combined output remains clamped to the existing ±0.70 automatic-force budget.
 - It is enabled by default on this development branch. Use `SUSPENSION_FFB OFF` to isolate the original centering feel, or `SUSPENSION_FFB ON` to re-enable it. `STATUS` reports its state.
-- Diagnostics include the number of detected wheel slots, peak suspension rate, pulse level and event count.
+- Diagnostics separate spring target, wheel count, peak suspension rate, ground-contact transition, suspension pulse, combined target and final force command.
 
-This is a deliberately conservative first implementation. The SCS sample stream is currently observed at roughly 12–18 Hz in the validated ETS2 capture, so it can produce low-rate transient feedback but cannot reproduce high-frequency road texture. Physical testing on bumps and smooth roads is still required before treating the effect as validated.
+This is still experimental and needs another physical comparison on smooth road, bumps and curb transitions. The observed SCS sample cadence of roughly 12–18 Hz cannot reproduce high-frequency road texture. The new landing cue also depends on the game delivering a sampled airborne-to-ground transition.
 
 ### Passive telemetry diagnostic mode
 
