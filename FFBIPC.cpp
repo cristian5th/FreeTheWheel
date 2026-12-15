@@ -90,6 +90,8 @@ static double steeringPrevious = 0.0;
 static bool suspensionFFBEnabled = true;
 static double previousWheelSuspension[16] = {};
 static bool previousWheelSuspensionValid[16] = {};
+static bool previousWheelGround[16] = {};
+static bool previousWheelGroundValid[16] = {};
 static double suspensionPulse = 0.0;
 static double suspensionPulsePolarity = 1.0;
 static bool suspensionLastTriggerValid = false;
@@ -100,6 +102,8 @@ static void resetSuspensionEffectLocked()
     for (size_t i = 0; i < 16; ++i) {
         previousWheelSuspension[i] = 0.0;
         previousWheelSuspensionValid[i] = false;
+        previousWheelGround[i] = false;
+        previousWheelGroundValid[i] = false;
     }
     suspensionPulse = 0.0;
     suspensionPulsePolarity = 1.0;
@@ -316,11 +320,17 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         -kMaxAutoGain, kMaxAutoGain);
 
     // Estimate per-wheel suspension velocity from successive protocol-v3
-    // deflection samples. Use the strongest valid wheel rather than assuming
-    // an axle order or averaging away a single-wheel bump.
+    // samples. Keep wheel-ground state across airborne samples so a landing
+    // can produce a separate, bounded impact pulse.
+    constexpr double kSuspensionRateThreshold = 0.06; // m/s
+    constexpr double kSuspensionPulseDecaySeconds = 0.22;
+    constexpr double kSuspensionCooldownSeconds = 0.09;
+    constexpr double kMaxSuspensionPulse = 0.18;
     double suspensionPeakRate = 0.0;
     size_t suspensionWheelCount = 0;
-    suspensionPulse *= std::exp(-dt / 0.14);
+    bool suspensionContactImpact = false;
+    suspensionPulse *= std::exp(-dt / kSuspensionPulseDecaySeconds);
+
     for (size_t i = 0; i < 16; ++i) {
         const auto &wheel = sample.wheels[i];
         const bool wheelPresent =
@@ -328,10 +338,20 @@ static void applyTelemetryForce(const TelemetrySample &sample)
             std::fabs(wheel.suspension) > 0.00001 ||
             std::fabs(wheel.angularVelocity) > 0.0001 ||
             std::fabs(wheel.steering) > 0.0001;
-        // Only use deflection while the wheel is actually in contact.
-        // On landing, seed a fresh baseline instead of treating the airborne
-        // interval as a suspension impact.
-        if (!wheelPresent || !wheel.onGround) {
+        if (!wheelPresent) {
+            previousWheelSuspensionValid[i] = false;
+            previousWheelGroundValid[i] = false;
+            continue;
+        }
+
+        if (previousWheelGroundValid[i] &&
+            !previousWheelGround[i] && wheel.onGround) {
+            suspensionContactImpact = true;
+        }
+        previousWheelGround[i] = wheel.onGround;
+        previousWheelGroundValid[i] = true;
+
+        if (!wheel.onGround) {
             previousWheelSuspensionValid[i] = false;
             continue;
         }
@@ -340,8 +360,8 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         if (previousWheelSuspensionValid[i]) {
             const double suspensionRate =
                 (wheel.suspension - previousWheelSuspension[i]) / dt;
-            if (std::fabs(suspensionRate) > suspensionPeakRate)
-                suspensionPeakRate = std::fabs(suspensionRate);
+            suspensionPeakRate =
+                std::max(suspensionPeakRate, std::fabs(suspensionRate));
         }
         previousWheelSuspension[i] = wheel.suspension;
         previousWheelSuspensionValid[i] = true;
@@ -349,14 +369,24 @@ static void applyTelemetryForce(const TelemetrySample &sample)
 
     if (!suspensionFFBEnabled) {
         suspensionPulse = 0.0;
-    } else if (speed >= 1.0 && suspensionPeakRate > 0.18) {
+    } else if (speed >= 1.0 &&
+               (suspensionPeakRate > kSuspensionRateThreshold ||
+                suspensionContactImpact)) {
         const bool cooldownElapsed = !suspensionLastTriggerValid ||
-            std::chrono::duration<double>(now - suspensionLastTrigger).count() >= 0.11;
+            std::chrono::duration<double>(now - suspensionLastTrigger).count() >=
+                kSuspensionCooldownSeconds;
         if (cooldownElapsed) {
-            const double pulseMagnitude = std::clamp(
-                (suspensionPeakRate - 0.18) * 0.16, 0.0, 0.12);
+            const double ratePulse = std::clamp(
+                (suspensionPeakRate - kSuspensionRateThreshold) * 0.30,
+                0.0, kMaxSuspensionPulse);
+            // A wheel regaining ground contact is a discrete landing cue.
+            // Keep it bounded and at least as strong as a small rate transient.
+            const double pulseMagnitude = suspensionContactImpact
+                ? std::max(ratePulse, 0.10)
+                : ratePulse;
             if (pulseMagnitude > 0.0) {
-                suspensionPulse = suspensionPulsePolarity * pulseMagnitude;
+                suspensionPulse =
+                    suspensionPulsePolarity * pulseMagnitude;
                 suspensionPulsePolarity = -suspensionPulsePolarity;
                 suspensionLastTrigger = now;
                 suspensionLastTriggerValid = true;
@@ -365,20 +395,25 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         }
     }
 
-    // Preserve the existing centering coefficients and slew limiter. The
-    // suspension pulse is additive but shares the same ±0.70 global budget.
-    double target = std::clamp(
-        springTarget + suspensionPulse, -kMaxAutoGain, kMaxAutoGain);
-    if (std::fabs(target) < 0.006) target = 0.0;
-
+    // Filter the proven steering spring exactly as before. Add the separate
+    // suspension envelope after that slew limiter so short impacts are not
+    // smoothed away by the centering channel. Both still share one global cap.
+    double springTargetLimited = springTarget;
+    if (std::fabs(springTargetLimited) < 0.006)
+        springTargetLimited = 0.0;
     const double maxStep = 3.2 * dt; // 3.2 normalized units per second.
-    const double slewed = filteredForce +
-        std::clamp(target - filteredForce, -maxStep, maxStep);
-    filteredForce = slewed;
+    filteredForce += std::clamp(
+        springTargetLimited - filteredForce, -maxStep, maxStep);
+
+    const double suspensionOutput =
+        suspensionFFBEnabled ? suspensionPulse : 0.0;
+    double target = std::clamp(
+        filteredForce + suspensionOutput, -kMaxAutoGain, kMaxAutoGain);
+    if (std::fabs(target) < 0.006) target = 0.0;
 
     // Use the full signed DFGT force range for automatic output.
     const int force = std::clamp(
-        static_cast<int>(std::lround(filteredForce * kMaxAutoForce)),
+        static_cast<int>(std::lround(target * kMaxAutoForce)),
         -kMaxAutoForce, kMaxAutoForce);
 
     ++diagnosticSamples;
@@ -449,9 +484,9 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 "steer_in=%.4f steer_rate_per_s=%.4f speed_gain=%.4f "
                 "spring_component=%.4f damping_component=%.4f "
                 "spring_target_norm=%.4f suspension_enabled=%d suspension_wheels=%zu "
-                "suspension_peak_rate_mps=%.3f suspension_pulse_norm=%.4f "
-                "suspension_events=%llu target_norm=%.4f "
-                "force_filt_norm=%.4f force_cmd_127=%d "
+                "suspension_peak_rate_mps=%.3f suspension_contact=%d "
+                "suspension_pulse_norm=%.4f suspension_events=%llu "
+                "target_norm=%.4f force_filt_norm=%.4f force_cmd_127=%d "
                 "samples=%llu zero=%llu reports=%llu reports_ok=%llu neutral=%llu "
                 "last_result=%08x\n",
                 telemetryDiagnosticOnly ? "diagnostic-only" : "force-feedback",
@@ -483,7 +518,8 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 sample.steering, steeringRate, speedGain,
                 springComponent, dampingComponent,
                 springTarget, suspensionFFBEnabled ? 1 : 0,
-                suspensionWheelCount, suspensionPeakRate, suspensionPulse,
+                suspensionWheelCount, suspensionPeakRate,
+                suspensionContactImpact ? 1 : 0, suspensionPulse,
                 static_cast<unsigned long long>(diagnosticSuspensionEvents),
                 target, filteredForce, force,
                 static_cast<unsigned long long>(diagnosticSamples),
