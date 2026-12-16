@@ -167,6 +167,9 @@ This flag leaves native wheel setup and the telemetry IPC server available, but 
 With the game running, inspect the FreeTheWheel process output:
 - `FFB AUTO DIAG: output_mode=diagnostic-only` reports sample timing, speed, local velocity/acceleration, angular motion, orientation, derived heading/motion rates, steering and the calculated candidate force.
 - `FFB WHEEL DIAG` reports all 16 indexed wheel slots: steering, angular velocity, ground contact, suspension deflection and substance ID.
+- `FFB COLLISION SAMPLE` emits one record for each accepted driving sample, including speed, local linear/angular velocity, SCS linear/angular acceleration and vector magnitudes, finite-difference linear/angular jerk (when available), sample interval, reconstructed local velocity derivative, and suspension/contact corroboration.
+
+These records are raw diagnostic measurements, not a collision classifier. Compare clean cruising, braking, cornering, rough-road driving, and controlled impacts before assigning thresholds or interpreting individual axes. Jerk is derived from consecutive samples and can amplify telemetry noise; use it together with acceleration, velocity change, suspension evidence, and repeatability.
 - The plugin's game log reports initialization, missing indexed wheel channel registrations, connection state and periodic frame/speed updates.
 
 Important interpretation:
