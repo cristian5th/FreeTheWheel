@@ -1302,7 +1302,7 @@ static void *clientMain(void *argument)
                         pendingSubstances.active = false;
                         pendingSubstances.entries = 0;
                         pendingSubstances.values.clear();
-                        fprintf(stderr, "FFB IPC: rejected malformed substances catalog update.\\n");
+                        fprintf(stderr, "FFB IPC: rejected malformed substances catalog update.\n");
                     } else if (catalogResult > 0) {
                         // Catalog records are control-plane updates, not samples.
                     } else if (strcmp(line, "STOP") == 0) {
