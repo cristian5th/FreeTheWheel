@@ -98,6 +98,33 @@ The suspension effect estimates per-wheel deflection rate from consecutive proto
 
 The effect was physically tested in ETS2: large bumps remained noticeable, while the speed-adaptive threshold and multi-wheel corroboration eliminated the spurious oscillations previously observed on smooth motorway driving. The effect remains a bounded low-rate transient, not high-frequency road texture; its landing cue depends on the game delivering a sampled airborne-to-ground transition. The observed SCS sample cadence of roughly 12–18 Hz cannot reproduce fine, high-frequency surface vibration.
 
+### Installing the ETS2 / ATS telemetry plugin
+
+The game-side telemetry integration is a separate plugin. Build it from the repository root with:
+
+```sh
+make telemetry-probe
+```
+
+This produces exactly one file that must be copied into each game's plugin directory:
+
+- `telemetry/libFTWTelemetry.dylib` → `Euro Truck Simulator 2.app/Contents/MacOS/plugins/`
+- `telemetry/libFTWTelemetry.dylib` → `American Truck Simulator.app/Contents/MacOS/plugins/`
+
+The destination is the `plugins` directory inside each game's app bundle (create that directory if it does not exist). The same compiled `.dylib` is used by both games; the plugin identifies ETS2 versus ATS from the SCS SDK game ID. **No other FreeTheWheel source, header, executable, or SDK file is copied into either game directory.** The `FreeTheWheel` executable is built separately with `make` and launched by the user; it must remain running while playing so the plugin can connect to its IPC socket.
+
+Example for a Steam library mounted at `/Volumes/Reciberga/SteamLibrary`:
+
+```sh
+ETS2="/Volumes/Reciberga/SteamLibrary/steamapps/common/Euro Truck Simulator 2/Euro Truck Simulator 2.app/Contents/MacOS/plugins"
+ATS="/Volumes/Reciberga/SteamLibrary/steamapps/common/American Truck Simulator/American Truck Simulator.app/Contents/MacOS/plugins"
+mkdir -p "$ETS2" "$ATS"
+cp telemetry/libFTWTelemetry.dylib "$ETS2/"
+cp telemetry/libFTWTelemetry.dylib "$ATS/"
+```
+
+Rebuild and recopy the `.dylib` to both destinations whenever the telemetry plugin changes. ETS2 and ATS each load their own copy from their respective app bundle.
+
 ### Passive telemetry diagnostic mode
 
 To inspect ETS2/ATS protocol-v3 telemetry without producing any wheel force, launch:
