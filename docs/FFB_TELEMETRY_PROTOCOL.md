@@ -178,17 +178,17 @@ Important interpretation:
 The diagnostic mode is temporary tooling. Normal launch without the flag retains the existing automatic-centering behaviour.
 
 
-## Experimental suspension transient (suspension-bumps branch)
+## Validated suspension transient
 
-The development implementation derives a per-wheel suspension-deflection rate from consecutive accepted protocol-v3 samples. It considers a wheel slot present when it has a substance ID, ground contact, or a non-neutral wheel value; it does not assume that all 16 slots are physical wheels or that their order identifies an axle. It also tracks ground-contact state across airborne samples and detects a sampled airborne-to-ground transition as a landing cue.
+The implementation derives a per-wheel suspension-deflection rate from consecutive accepted protocol-v3 samples. It considers a wheel slot present when it has a substance ID, ground contact, or a non-neutral wheel value; it does not assume that all 16 slots are physical wheels or that their order identifies an axle. It also tracks ground-contact state across airborne samples and detects a sampled airborne-to-ground transition as a landing cue.
 
 The strongest absolute per-wheel rate is retained, but the trigger threshold adapts to road speed: 0.16 m/s at 0 m/s, rising by 0.010 m/s for each 1 m/s of vehicle speed, capped at 0.42 m/s. A strong single-wheel transient may trigger alone. A smaller transient is accepted only when at least two wheel slots each exceed 60% of the current threshold in the same sample, reducing isolated suspension noise on smooth high-speed roads. A sampled landing transition remains an independent trigger. Vehicle speed must be at least 1.0 m/s. The pulse has a 120 ms minimum trigger interval, a 160 ms exponential decay time constant, and a rate-derived normalized amplitude of 0.06–0.18 based on the excess above threshold. A landing pulse is at least 0.10. The existing steering spring coefficients and spring slew limiter are unchanged; the suspension pulse is mixed after the spring filter and the combined output remains within the existing ±0.70 automatic-force budget.
 
-The effect is enabled by default on this development branch and can be controlled independently through the legacy IPC socket:
+The effect is enabled by default and can be controlled independently through the legacy IPC socket:
 
 - `SUSPENSION_FFB ON`
 - `SUSPENSION_FFB OFF`
 
 `STATUS` reports `suspension_ffb=enabled|disabled`. The periodic `FFB AUTO DIAG` line reports valid wheel-slot count, peak suspension-deflection rate, whether a landing transition was detected, pulse level, spring target, combined target and final force command. Diagnostic-only mode calculates and logs the candidate pulse but still performs no HID force writes.
 
-This is an experimental low-rate transient, not high-frequency road texture. The currently observed ETS2 telemetry cadence (about 12–18 Hz in the validation capture) limits the detail that can be represented. The landing cue requires the game to deliver an airborne sample followed by a ground-contact sample. Validate it on smooth roads and controlled bumps at low speed first; do not infer physical validation from successful compilation or telemetry parsing.
+This is an experimental low-rate transient, not high-frequency road texture. The currently observed ETS2 telemetry cadence (about 12–18 Hz in the validation capture) limits the detail that can be represented. The landing cue requires the game to deliver an airborne sample followed by a ground-contact sample. Physical ETS2 testing confirmed that large bumps remain noticeable and that speed-adaptive filtering removes the spurious oscillations previously heard/felt on smooth motorway driving. This physical result does not establish continuous high-frequency road texture or validate every ATS surface.
