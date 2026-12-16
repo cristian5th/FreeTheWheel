@@ -161,6 +161,23 @@ FreeTheWheel ETS2 telemetry: substances table end entries=...
 
 The index is the same index reported by `truck.wheel.substance`. The table is emitted again whenever SCS sends an updated substances configuration. This is diagnostic capture only: it does not change protocol v3, wheel-force output, or surface classification. Repeat independently in ETS2 and ATS; their substance tables may differ. The SDK's initial configuration event is delivered after successful plugin initialization, so the callback must be registered during `scs_telemetry_init`.
 
+## Dynamic substances catalog IPC
+
+The plugin registers for `SCS_TELEMETRY_EVENT_configuration` during `scs_telemetry_init` and filters the `substances` configuration. The SCS SDK specifies that the initial configuration is delivered after successful initialization and before other callbacks; subsequent configuration changes are delivered through the same event. Each `id` attribute carries a zero-based array index in `scs_named_value_t::index`.
+
+For every substances configuration, the plugin sends a transaction over the already-established telemetry stream:
+
+```text
+SUBSTANCES 3 BEGIN
+SUBSTANCE 3 <index> <hex-encoded-UTF8-id>
+...
+SUBSTANCES 3 END <entry-count>
+```
+
+IDs are hex-encoded byte-for-byte so the stream remains whitespace-delimited ASCII. The server bounds the index and identifier length, rejects invalid encodings and duplicate indices, and verifies the final entry count. It builds a candidate catalog separately and atomically replaces the active catalog only after a valid END record. A malformed update is discarded without interrupting telemetry samples; an incomplete transaction is never committed. An empty complete catalog clears the active catalog. A new telemetry session clears the previous session's catalog before accepting the new game's configuration.
+
+Wheel samples continue to carry the numeric `truck.wheel.substance` index in protocol v3; no fixed surface names are embedded in sample records. FreeTheWheel resolves indices against the current session catalog for diagnostics. Missing or out-of-range entries are reported as `unknown`, never guessed. ETS2 and ATS catalogs are independent and may change with game updates. Catalog metadata does not itself generate force feedback.
+
 ## Passive telemetry validation mode
 
 Launch FreeTheWheel with `--telemetry-diagnostic` to validate ETS2/ATS protocol-v3 telemetry without generating wheel force:
