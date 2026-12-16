@@ -76,6 +76,10 @@ static uint32_t lastTelemetrySequence = 0;
 static bool diagnosticMotionPreviousValid = false;
 static uint64_t diagnosticMotionPreviousTimeMs = 0;
 static double diagnosticMotionPreviousVelocity[3] = {};
+static bool diagnosticAccelerationPreviousValid = false;
+static uint64_t diagnosticAccelerationPreviousTimeMs = 0;
+static double diagnosticAccelerationPreviousLinear[3] = {};
+static double diagnosticAccelerationPreviousAngular[3] = {};
 static bool diagnosticHeadingPreviousValid = false;
 static uint64_t diagnosticHeadingPreviousTimeMs = 0;
 static double diagnosticHeadingPrevious = 0.0;
@@ -118,6 +122,10 @@ static void resetMotionDiagnostic()
     diagnosticMotionPreviousValid = false;
     diagnosticMotionPreviousTimeMs = 0;
     for (double &v : diagnosticMotionPreviousVelocity) v = 0.0;
+    diagnosticAccelerationPreviousValid = false;
+    diagnosticAccelerationPreviousTimeMs = 0;
+    for (double &v : diagnosticAccelerationPreviousLinear) v = 0.0;
+    for (double &v : diagnosticAccelerationPreviousAngular) v = 0.0;
     diagnosticHeadingPreviousValid = false;
     diagnosticHeadingPreviousTimeMs = 0;
     diagnosticHeadingPrevious = 0.0;
@@ -241,6 +249,39 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     for (size_t i = 0; i < 3; ++i)
         diagnosticMotionPreviousVelocity[i] = sample.linearVelocity[i];
     diagnosticMotionPreviousValid = true;
+
+    // Preserve every diagnostic-only sample for impact analysis. The game
+    // telemetry cadence is low enough that transient peaks can be missed by
+    // the one-second summary alone, so calculate acceleration jerk between
+    // consecutive accepted samples and emit a compact per-sample record.
+    double diagnosticLinearJerk[3] = {};
+    double diagnosticAngularJerk[3] = {};
+    double diagnosticAccelerationDtMs = 0.0;
+    bool diagnosticJerkValid = false;
+    if (diagnosticAccelerationPreviousValid &&
+        sample.senderMonotonicMs > diagnosticAccelerationPreviousTimeMs) {
+        const uint64_t deltaMs =
+            sample.senderMonotonicMs - diagnosticAccelerationPreviousTimeMs;
+        if (deltaMs <= 250) {
+            const double accelerationDt = static_cast<double>(deltaMs) / 1000.0;
+            diagnosticAccelerationDtMs = static_cast<double>(deltaMs);
+            for (size_t i = 0; i < 3; ++i) {
+                diagnosticLinearJerk[i] =
+                    (sample.linearAcceleration[i] -
+                     diagnosticAccelerationPreviousLinear[i]) / accelerationDt;
+                diagnosticAngularJerk[i] =
+                    (sample.angularAcceleration[i] -
+                     diagnosticAccelerationPreviousAngular[i]) / accelerationDt;
+            }
+            diagnosticJerkValid = true;
+        }
+    }
+    diagnosticAccelerationPreviousTimeMs = sample.senderMonotonicMs;
+    for (size_t i = 0; i < 3; ++i) {
+        diagnosticAccelerationPreviousLinear[i] = sample.linearAcceleration[i];
+        diagnosticAccelerationPreviousAngular[i] = sample.angularAcceleration[i];
+    }
+    diagnosticAccelerationPreviousValid = true;
 
     if (diagnosticHeadingPreviousValid &&
         sample.senderMonotonicMs > diagnosticHeadingPreviousTimeMs) {
@@ -471,6 +512,56 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         (void)sendStopLocked();
         telemetryFFBEnabled = false;
         resetTelemetryFilterLocked();
+    }
+
+    if (telemetryDiagnosticOnly) {
+        const double linearAccelerationNorm = std::sqrt(
+            sample.linearAcceleration[0] * sample.linearAcceleration[0] +
+            sample.linearAcceleration[1] * sample.linearAcceleration[1] +
+            sample.linearAcceleration[2] * sample.linearAcceleration[2]);
+        const double angularAccelerationNorm = std::sqrt(
+            sample.angularAcceleration[0] * sample.angularAcceleration[0] +
+            sample.angularAcceleration[1] * sample.angularAcceleration[1] +
+            sample.angularAcceleration[2] * sample.angularAcceleration[2]);
+        const double linearJerkNorm = std::sqrt(
+            diagnosticLinearJerk[0] * diagnosticLinearJerk[0] +
+            diagnosticLinearJerk[1] * diagnosticLinearJerk[1] +
+            diagnosticLinearJerk[2] * diagnosticLinearJerk[2]);
+        const double angularJerkNorm = std::sqrt(
+            diagnosticAngularJerk[0] * diagnosticAngularJerk[0] +
+            diagnosticAngularJerk[1] * diagnosticAngularJerk[1] +
+            diagnosticAngularJerk[2] * diagnosticAngularJerk[2]);
+        fprintf(stderr,
+                "FFB COLLISION SAMPLE: seq=%u speed_mps=%.3f "
+                "sample_dt_ms=%.1f jerk_valid=%d "
+                "velocity_mps=(%.3f,%.3f,%.3f) "
+                "angular_velocity_rps=(%.4f,%.4f,%.4f) "
+                "accel_mps2=(%.3f,%.3f,%.3f) accel_norm_mps2=%.3f "
+                "angular_accel_rad_s2=(%.4f,%.4f,%.4f) angular_accel_norm_rad_s2=%.4f "
+                "linear_jerk_mps3=(%.3f,%.3f,%.3f) linear_jerk_norm_mps3=%.3f "
+                "angular_jerk_rad_s3=(%.4f,%.4f,%.4f) angular_jerk_norm_rad_s3=%.4f "
+                "dv_local_dt_mps2=(%.3f,%.3f,%.3f) motion_dt_ms=%.1f "
+                "suspension_peak_rate_mps=%.3f suspension_wheels=%zu "
+                "suspension_corroborating_wheels=%zu suspension_contact=%d\n",
+                sample.sequence, sample.speedMps, diagnosticAccelerationDtMs,
+                diagnosticJerkValid ? 1 : 0,
+                sample.linearVelocity[0], sample.linearVelocity[1],
+                sample.linearVelocity[2],
+                sample.angularVelocity[0], sample.angularVelocity[1],
+                sample.angularVelocity[2],
+                sample.linearAcceleration[0], sample.linearAcceleration[1],
+                sample.linearAcceleration[2], linearAccelerationNorm,
+                sample.angularAcceleration[0], sample.angularAcceleration[1],
+                sample.angularAcceleration[2], angularAccelerationNorm,
+                diagnosticLinearJerk[0], diagnosticLinearJerk[1],
+                diagnosticLinearJerk[2], linearJerkNorm,
+                diagnosticAngularJerk[0], diagnosticAngularJerk[1],
+                diagnosticAngularJerk[2], angularJerkNorm,
+                diagnosticVelocityRate[0], diagnosticVelocityRate[1],
+                diagnosticVelocityRate[2], diagnosticDeltaMs,
+                suspensionPeakRate, suspensionWheelCount,
+                suspensionCorroboratingWheels,
+                suspensionContactImpact ? 1 : 0);
     }
 
     const auto diagnosticNow = std::chrono::steady_clock::now();
