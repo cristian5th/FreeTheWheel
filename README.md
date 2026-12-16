@@ -131,7 +131,7 @@ cp telemetry/libFTWTelemetry.dylib "$ETS2/"
 cp telemetry/libFTWTelemetry.dylib "$ATS/"
 ```
 
-Rebuild and recopy the `.dylib` to both destinations whenever the telemetry plugin changes. ETS2 and ATS each load their own copy from their respective app bundle.
+Rebuild and recopy the `.dylib` to both destinations whenever the telemetry plugin changes. Build the `FreeTheWheel` executable from the same branch/revision as the plugin: the dynamic catalog records are an additive protocol-v3 extension, so an older IPC server does not understand them. ETS2 and ATS each load their own copy from their respective app bundle.
 
 ### Passive telemetry diagnostic mode
 
