@@ -20,6 +20,9 @@
 
 namespace {
 
+constexpr char kSubstancesConfigurationId[] = "substances";
+constexpr char kConfigurationAttributeId[] = "id";
+
 scs_log_t g_log = nullptr;
 const char *g_game_name = "SCS";
 float g_speed_mps = 0.0f;
@@ -416,7 +419,7 @@ SCSAPI_VOID on_configuration(const scs_event_t, const void *event_info,
     const auto *configuration =
         static_cast<const scs_telemetry_configuration_t *>(event_info);
     if (!configuration->id ||
-        std::strcmp(configuration->id, SCS_TELEMETRY_CONFIG_substances) != 0) {
+        std::strcmp(configuration->id, kSubstancesConfigurationId) != 0) {
         return;
     }
 
@@ -424,7 +427,7 @@ SCSAPI_VOID on_configuration(const scs_event_t, const void *event_info,
     unsigned int entries = 0;
     for (const scs_named_value_t *current = configuration->attributes;
          current && current->name; ++current) {
-        if (std::strcmp(current->name, SCS_TELEMETRY_CONFIG_ATTRIBUTE_id) != 0 ||
+        if (std::strcmp(current->name, kConfigurationAttributeId) != 0 ||
             current->value.type != SCS_VALUE_TYPE_string ||
             !current->value.value_string.value) {
             continue;
