@@ -98,6 +98,14 @@ The suspension effect estimates per-wheel deflection rate from consecutive proto
 
 The effect was physically tested in ETS2: large bumps remained noticeable, while the speed-adaptive threshold and multi-wheel corroboration eliminated the spurious oscillations previously observed on smooth motorway driving. The effect remains a bounded low-rate transient, not high-frequency road texture; its landing cue depends on the game delivering a sampled airborne-to-ground transition. The observed SCS sample cadence of roughly 12–18 Hz cannot reproduce fine, high-frequency surface vibration.
 
+### Dynamic road-surface catalog
+
+The telemetry plugin does not contain a hard-coded list of surface types. On every game session, it receives the SCS `substances` configuration and sends the indexed identifiers to FreeTheWheel over the existing telemetry IPC connection. ETS2 and ATS provide their own catalog; a later game update can add, remove, or reorder entries without requiring a source-code table update.
+
+The catalog is transferred as a bounded transaction (begin, indexed entries, end/count). FreeTheWheel validates indices, identifiers, duplicate indices and the declared entry count, then replaces the active catalog only after the complete update is valid. An incomplete or malformed update is discarded; unknown or unmapped wheel substance indices remain `unknown`. The current catalog is cleared when a new game telemetry session takes ownership, so an ETS2 catalog cannot leak into an ATS session.
+
+The catalog is metadata for interpreting the existing `truck.wheel.substance` index. It does not yet generate surface vibration or alter force output. The `FFB WHEEL DIAG` line displays both the numeric substance index and its dynamically resolved identifier when available.
+
 ### Installing the ETS2 / ATS telemetry plugin
 
 The game-side telemetry integration is a separate plugin. Build it from the repository root with:
