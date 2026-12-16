@@ -801,7 +801,8 @@ static int processSubstanceCatalogRecord(
     if (fields.size() == 4 && fields[0] == "SUBSTANCE" &&
         fields[1] == "3" && pending->active) {
         uint64_t index = 0;
-        if (!parseUnsigned(fields[2].c_str(), 4095, &index) ||
+        if (pending->values.size() >= 4096 ||
+            !parseUnsigned(fields[2].c_str(), 4095, &index) ||
             fields[3].empty() || fields[3].size() > 256 ||
             (fields[3].size() % 2) != 0) return -1;
 
