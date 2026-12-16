@@ -149,6 +149,18 @@ For richer effects, register and validate additional SCS channels or events for 
 No input/HID discovery, button, pedal, native-mode, or 900-degree configuration code should be changed as part of the telemetry IPC implementation.
 
 
+## Passive surface-substance table capture
+
+The telemetry plugin registers for `SCS_TELEMETRY_EVENT_configuration` during initialization and filters the `substances` configuration. For every `id` attribute it logs the zero-based configuration index and the string substance ID to the game log:
+
+```text
+FreeTheWheel ETS2 telemetry: substances table begin
+FreeTheWheel ETS2 telemetry: substance index=0 id=...
+FreeTheWheel ETS2 telemetry: substances table end entries=...
+```
+
+The index is the same index reported by `truck.wheel.substance`. The table is emitted again whenever SCS sends an updated substances configuration. This is diagnostic capture only: it does not change protocol v3, wheel-force output, or surface classification. Repeat independently in ETS2 and ATS; their substance tables may differ. The SDK's initial configuration event is delivered after successful plugin initialization, so the callback must be registered during `scs_telemetry_init`.
+
 ## Passive telemetry validation mode
 
 Launch FreeTheWheel with `--telemetry-diagnostic` to validate ETS2/ATS protocol-v3 telemetry without generating wheel force:
