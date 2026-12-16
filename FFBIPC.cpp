@@ -834,13 +834,14 @@ static int processSubstanceCatalogRecord(
         fields[1] == "3" && fields[2] == "END" && pending->active) {
         uint64_t declared = 0;
         if (!parseUnsigned(fields[3].c_str(), 4096, &declared) ||
-            declared != pending->entries || pending->values.empty()) return -1;
+            declared != pending->entries) return -1;
 
         uint32_t maxIndex = 0;
         for (const auto &entry : pending->values)
             maxIndex = std::max(maxIndex, entry.first);
-        std::vector<std::string> committed(
-            static_cast<size_t>(maxIndex) + 1);
+        std::vector<std::string> committed = pending->values.empty()
+            ? std::vector<std::string>{}
+            : std::vector<std::string>(static_cast<size_t>(maxIndex) + 1);
         for (const auto &entry : pending->values)
             committed[entry.first] = entry.second;
 
@@ -1048,6 +1049,7 @@ static bool registerTelemetryClient(int fd)
     telemetryClientFD = fd;
     telemetrySampleValid = false;
     telemetrySequenceValid = false;
+    substanceCatalog.clear();
     lastTelemetryAccepted = std::chrono::steady_clock::now();
     pthread_mutex_unlock(&telemetryMutex);
 
@@ -1295,8 +1297,10 @@ static void *clientMain(void *argument)
                     const int catalogResult =
                         processSubstanceCatalogRecord(line, &pendingSubstances);
                     if (catalogResult < 0) {
-                        replyLine(fd, "ERR invalid_substances_catalog\n");
-                        done = true;
+                        pendingSubstances.active = false;
+                        pendingSubstances.entries = 0;
+                        pendingSubstances.values.clear();
+                        fprintf(stderr, "FFB IPC: rejected malformed substances catalog update.\\n");
                     } else if (catalogResult > 0) {
                         // Catalog records are control-plane updates, not samples.
                     } else if (strcmp(line, "STOP") == 0) {
