@@ -84,6 +84,33 @@ static double diagnosticHeadingPrevious = 0.0;
 static bool steeringPreviousValid = false;
 static double steeringPrevious = 0.0;
 
+// Suspension transients are independent of the verified steering spring.
+// Wheel order is not assumed; the strongest indexed deflection change
+// triggers a short, alternating tactile pulse.
+static bool suspensionFFBEnabled = true;
+static double previousWheelSuspension[16] = {};
+static bool previousWheelSuspensionValid[16] = {};
+static bool previousWheelGround[16] = {};
+static bool previousWheelGroundValid[16] = {};
+static double suspensionPulse = 0.0;
+static double suspensionPulsePolarity = 1.0;
+static bool suspensionLastTriggerValid = false;
+static std::chrono::steady_clock::time_point suspensionLastTrigger{};
+
+static void resetSuspensionEffectLocked()
+{
+    for (size_t i = 0; i < 16; ++i) {
+        previousWheelSuspension[i] = 0.0;
+        previousWheelSuspensionValid[i] = false;
+        previousWheelGround[i] = false;
+        previousWheelGroundValid[i] = false;
+    }
+    suspensionPulse = 0.0;
+    suspensionPulsePolarity = 1.0;
+    suspensionLastTriggerValid = false;
+    suspensionLastTrigger = std::chrono::steady_clock::time_point{};
+}
+
 static void resetMotionDiagnostic()
 {
     steeringPreviousValid = false;
@@ -121,6 +148,7 @@ static void resetTelemetryFilterLocked()
     telemetryFilterInitialized = false;
     previousTelemetryTime = std::chrono::steady_clock::time_point{};
     resetMotionDiagnostic();
+    resetSuspensionEffectLocked();
 }
 
 static IOReturn neutralizeTelemetryEffectLocked()
@@ -143,6 +171,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     static uint64_t diagnosticForceReports = 0;
     static uint64_t diagnosticForceSuccesses = 0;
     static uint64_t diagnosticNeutralReports = 0;
+    static uint64_t diagnosticSuspensionEvents = 0;
     static IOReturn diagnosticLastResult = kIOReturnSuccess;
 
     pthread_mutex_lock(&ffbMutex);
@@ -286,19 +315,118 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     constexpr double kMaxDamping = 0.30;
     const double dampingComponent = std::clamp(
         kDampingGain * steeringRate, -kMaxDamping, kMaxDamping);
-    double target = std::clamp(
+    const double springTarget = std::clamp(
         -speedGain * (springComponent + dampingComponent),
         -kMaxAutoGain, kMaxAutoGain);
-    if (std::fabs(target) < 0.006) target = 0.0;
 
+    // Estimate per-wheel suspension velocity from successive protocol-v3
+    // samples. Keep wheel-ground state across airborne samples so a landing
+    // can produce a separate, bounded impact pulse.
+    // Raise the rate threshold with road speed: small suspension motion at
+    // motorway speed is common and must not be mistaken for a discrete bump.
+    // A single wheel needs a strong transient; a smaller event is accepted
+    // only when at least two wheel slots corroborate it in the same sample.
+    const double suspensionRateThreshold =
+        std::clamp(0.16 + speed * 0.010, 0.16, 0.42); // m/s
+    const double suspensionCorroborationThreshold =
+        suspensionRateThreshold * 0.60;
+    constexpr double kSuspensionPulseDecaySeconds = 0.16;
+    constexpr double kSuspensionCooldownSeconds = 0.12;
+    constexpr double kMaxSuspensionPulse = 0.18;
+    double suspensionPeakRate = 0.0;
+    size_t suspensionWheelCount = 0;
+    size_t suspensionCorroboratingWheels = 0;
+    bool suspensionContactImpact = false;
+    suspensionPulse *= std::exp(-dt / kSuspensionPulseDecaySeconds);
+
+    for (size_t i = 0; i < 16; ++i) {
+        const auto &wheel = sample.wheels[i];
+        const bool wheelPresent =
+            wheel.substance != UINT32_MAX || wheel.onGround ||
+            std::fabs(wheel.suspension) > 0.00001 ||
+            std::fabs(wheel.angularVelocity) > 0.0001 ||
+            std::fabs(wheel.steering) > 0.0001;
+        if (!wheelPresent) {
+            previousWheelSuspensionValid[i] = false;
+            previousWheelGroundValid[i] = false;
+            continue;
+        }
+
+        if (previousWheelGroundValid[i] &&
+            !previousWheelGround[i] && wheel.onGround) {
+            suspensionContactImpact = true;
+        }
+        previousWheelGround[i] = wheel.onGround;
+        previousWheelGroundValid[i] = true;
+
+        if (!wheel.onGround) {
+            previousWheelSuspensionValid[i] = false;
+            continue;
+        }
+
+        ++suspensionWheelCount;
+        if (previousWheelSuspensionValid[i]) {
+            const double suspensionRate = std::fabs(
+                (wheel.suspension - previousWheelSuspension[i]) / dt);
+            suspensionPeakRate = std::max(suspensionPeakRate, suspensionRate);
+            if (suspensionRate >= suspensionCorroborationThreshold)
+                ++suspensionCorroboratingWheels;
+        }
+        previousWheelSuspension[i] = wheel.suspension;
+        previousWheelSuspensionValid[i] = true;
+    }
+
+    if (!suspensionFFBEnabled) {
+        suspensionPulse = 0.0;
+    } else if (speed >= 1.0 &&
+               (suspensionPeakRate > suspensionRateThreshold ||
+                (suspensionCorroboratingWheels >= 2 &&
+                 suspensionPeakRate > suspensionCorroborationThreshold) ||
+                suspensionContactImpact)) {
+        const bool cooldownElapsed = !suspensionLastTriggerValid ||
+            std::chrono::duration<double>(now - suspensionLastTrigger).count() >=
+                kSuspensionCooldownSeconds;
+        if (cooldownElapsed) {
+            const double rateExcess = std::max(
+                0.0, suspensionPeakRate - suspensionRateThreshold);
+            const double ratePulse = std::clamp(
+                0.06 + rateExcess * 0.45,
+                0.06, kMaxSuspensionPulse);
+            // A wheel regaining ground contact is a discrete landing cue.
+            // Keep it bounded and at least as strong as a small rate transient.
+            const double pulseMagnitude = suspensionContactImpact
+                ? std::max(ratePulse, 0.10)
+                : ratePulse;
+            if (pulseMagnitude > 0.0) {
+                suspensionPulse =
+                    suspensionPulsePolarity * pulseMagnitude;
+                suspensionPulsePolarity = -suspensionPulsePolarity;
+                suspensionLastTrigger = now;
+                suspensionLastTriggerValid = true;
+                ++diagnosticSuspensionEvents;
+            }
+        }
+    }
+
+    // Filter the proven steering spring exactly as before. Add the separate
+    // suspension envelope after that slew limiter so short impacts are not
+    // smoothed away by the centering channel. Both still share one global cap.
+    double springTargetLimited = springTarget;
+    if (std::fabs(springTargetLimited) < 0.006)
+        springTargetLimited = 0.0;
     const double maxStep = 3.2 * dt; // 3.2 normalized units per second.
-    const double slewed = filteredForce +
-        std::clamp(target - filteredForce, -maxStep, maxStep);
-    filteredForce = slewed;
+    filteredForce += std::clamp(
+        springTargetLimited - filteredForce, -maxStep, maxStep);
+
+    const double suspensionOutput =
+        suspensionFFBEnabled ? suspensionPulse : 0.0;
+    double target = std::clamp(
+        filteredForce + suspensionOutput, -kMaxAutoGain, kMaxAutoGain);
+    if (std::fabs(target) < 0.006) target = 0.0;
 
     // Use the full signed DFGT force range for automatic output.
     const int force = std::clamp(
-        static_cast<int>(std::lround(filteredForce * kMaxAutoForce)),
+        static_cast<int>(std::lround(target * kMaxAutoForce)),
         -kMaxAutoForce, kMaxAutoForce);
 
     ++diagnosticSamples;
@@ -368,6 +496,10 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 "accel_scs_mps2=(%.3f,%.3f,%.3f) "
                 "steer_in=%.4f steer_rate_per_s=%.4f speed_gain=%.4f "
                 "spring_component=%.4f damping_component=%.4f "
+                "spring_target_norm=%.4f suspension_enabled=%d suspension_wheels=%zu "
+                "suspension_peak_rate_mps=%.3f suspension_rate_threshold_mps=%.3f "
+                "suspension_corroborating_wheels=%zu suspension_contact=%d "
+                "suspension_pulse_norm=%.4f suspension_events=%llu "
                 "target_norm=%.4f force_filt_norm=%.4f force_cmd_127=%d "
                 "samples=%llu zero=%llu reports=%llu reports_ok=%llu neutral=%llu "
                 "last_result=%08x\n",
@@ -399,6 +531,11 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 sample.linearAcceleration[2],
                 sample.steering, steeringRate, speedGain,
                 springComponent, dampingComponent,
+                springTarget, suspensionFFBEnabled ? 1 : 0,
+                suspensionWheelCount, suspensionPeakRate,
+                suspensionRateThreshold, suspensionCorroboratingWheels,
+                suspensionContactImpact ? 1 : 0, suspensionPulse,
+                static_cast<unsigned long long>(diagnosticSuspensionEvents),
                 target, filteredForce, force,
                 static_cast<unsigned long long>(diagnosticSamples),
                 static_cast<unsigned long long>(diagnosticZeroSamples),
@@ -409,6 +546,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         diagnosticSamples = diagnosticZeroSamples = 0;
         diagnosticForceReports = diagnosticForceSuccesses = 0;
         diagnosticNeutralReports = 0;
+        diagnosticSuspensionEvents = 0;
         diagnosticLastResult = kIOReturnSuccess;
         diagnosticWindowStart = diagnosticNow;
 
@@ -836,19 +974,20 @@ static bool handleLegacyCommand(int fd, const char *request)
     if (strcmp(request, "PING") == 0) {
         replyLine(fd, "PONG protocol=1\n");
     } else if (strcmp(request, "STATUS") == 0) {
-        char status[320];
+        char status[384];
         pthread_mutex_lock(&ffbMutex);
         const bool deviceAvailable = IsNativeDFGTAvailable();
         const bool deviceOpen = IsNativeDFGTDeviceOpen();
         const bool active = ffbActive;
         snprintf(status, sizeof(status),
-                 "STATUS device=DFGT pid=C29A manager_open=%s manager_result=%08x device_ref=%s device_open=%s ffb=%s limit=%d auto_ffb=%s\n",
+                 "STATUS device=DFGT pid=C29A manager_open=%s manager_result=%08x device_ref=%s device_open=%s ffb=%s limit=%d auto_ffb=%s suspension_ffb=%s\n",
                  IsHIDManagerOpen() ? "yes" : "no",
                  static_cast<unsigned int>(HIDManagerOpenResult()),
                  deviceAvailable ? "retained" : "unavailable",
                  deviceOpen ? "yes" : "no",
                  active ? "active" : "stopped", kMaxForce,
-                 telemetryDiagnosticOnly ? "diagnostic" : (telemetryFFBEnabled ? "enabled" : "disabled"));
+                 telemetryDiagnosticOnly ? "diagnostic" : (telemetryFFBEnabled ? "enabled" : "disabled"),
+                 suspensionFFBEnabled ? "enabled" : "disabled");
         pthread_mutex_unlock(&ffbMutex);
 
         pthread_mutex_lock(&telemetryMutex);
@@ -859,7 +998,7 @@ static bool handleLegacyCommand(int fd, const char *request)
         char *marker = strstr(status, "\n");
         if (marker) {
             *marker = '\0';
-            char extended[384];
+            char extended[448];
             snprintf(extended, sizeof(extended),
                      "%s telemetry=%s sample=%s\n",
                      status, connected ? "connected" : "disconnected",
@@ -920,6 +1059,16 @@ static bool handleLegacyCommand(int fd, const char *request)
         } else {
             handleForce(fd, force);
         }
+    } else if (strcmp(request, "SUSPENSION_FFB ON") == 0 ||
+               strcmp(request, "SUSPENSION_FFB OFF") == 0) {
+        const bool enable = strcmp(request, "SUSPENSION_FFB ON") == 0;
+        pthread_mutex_lock(&ffbMutex);
+        suspensionFFBEnabled = enable;
+        resetSuspensionEffectLocked();
+        pthread_mutex_unlock(&ffbMutex);
+        replyLine(fd, enable
+            ? "SUSPENSION_FFB enabled=yes\n"
+            : "SUSPENSION_FFB enabled=no\n");
     } else if (strcmp(request, "AUTO_FFB ON") == 0 ||
                strcmp(request, "AUTO_FFB OFF") == 0) {
         const bool enable = strcmp(request, "AUTO_FFB ON") == 0;
@@ -1086,6 +1235,8 @@ static void *clientMain(void *argument)
                 strcmp(line, "STATUS") == 0 ||
                 strcmp(line, "AUTO_FFB ON") == 0 ||
                 strcmp(line, "AUTO_FFB OFF") == 0 ||
+                strcmp(line, "SUSPENSION_FFB ON") == 0 ||
+                strcmp(line, "SUSPENSION_FFB OFF") == 0 ||
                 strcmp(line, "SHARED_PROBE") == 0 ||
                 strcmp(line, "PROBE") == 0 ||
                 strcmp(line, "STOP") == 0 ||

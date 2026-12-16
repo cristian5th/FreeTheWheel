@@ -67,11 +67,11 @@ Socket path:
 
 `~/Library/Application Support/FreeTheWheel/ffb.sock`
 
-The IPC interface supports `PING`, `STATUS`, `FORCE -127..127`, `STOP`, and `AUTO_FFB ON|OFF`. A valid protocol-v3 telemetry session from ETS2 or ATS enables automatic centering. The plugin sends vehicle motion, world orientation, and indexed wheel telemetry at up to 100 Hz. Stale telemetry (more than 300 ms), pause, stop, or disconnect neutralizes the automatic effect. The legacy manual force command has a 2-second watchdog.
+The IPC interface supports `PING`, `STATUS`, `FORCE -127..127`, `STOP`, `AUTO_FFB ON|OFF`, and the independent `SUSPENSION_FFB ON|OFF` switch. A valid protocol-v3 telemetry session from ETS2 or ATS enables automatic centering. The plugin sends vehicle motion, world orientation, and indexed wheel telemetry at up to 100 Hz. Stale telemetry (more than 300 ms), pause, stop, or disconnect neutralizes the automatic effect. The legacy manual force command has a 2-second watchdog.
 
 ### Current verified automatic-centering model
 
-The current model provides a speed-dependent virtual steering spring with steering-rate damping. It is **not yet full tyre-force feedback** and does not yet generate road-surface, suspension, bump, slip, or collision vibrations.
+The verified centering model provides a speed-dependent virtual steering spring with steering-rate damping. It is **not full tyre-force feedback**. The `suspension-bumps` branch developed and validated a separate suspension-transient effect; it does not represent continuous road texture, tyre slip, or collisions.
 
 - No automatic centering force while stationary; force begins above 0.5 m/s.
 - Steering deadband: 0.008 normalized input.
@@ -82,6 +82,21 @@ The current model provides a speed-dependent virtual steering spring with steeri
 - Automatic centering starts when valid game telemetry connects; manual `AUTO_FFB ON|OFF` remains available to control it.
 
 This model has been physically tested with the Driving Force GT in ETS2. The steering-centering response increases with speed, remains neutral at standstill, and the final test log reported 5,567 successful force reports out of 5,567. The result is a tested baseline, not a claim that every possible game situation or ATS configuration has been validated.
+
+### Validated suspension transient
+
+The suspension effect estimates per-wheel deflection rate from consecutive protocol-v3 samples and also detects a wheel regaining ground contact after an airborne sample. It uses the strongest indexed wheel signal; wheel order and axle identity are not assumed.
+
+- Deflection-rate threshold rises with road speed: 0.16 m/s at low speed, increasing by 0.010 m/s per m/s of vehicle speed, capped at 0.42 m/s.
+- A strong single-wheel transient can trigger alone; a smaller transient must be corroborated by at least two wheel slots (each at 60% of the current threshold).
+- Minimum vehicle speed: 1.0 m/s.
+- Trigger cooldown: 120 ms; pulse decay time constant: 160 ms.
+- Rate-derived pulse: 0.06–0.18 normalized force, scaled from the amount above the adaptive threshold. A detected landing produces a bounded pulse of at least 0.10.
+- The steering spring retains its original slew limiter and coefficients. The suspension pulse is mixed after the spring filter so a short transient is not smoothed away; the combined output remains clamped to the existing ±0.70 automatic-force budget.
+- It is enabled by default. Use `SUSPENSION_FFB OFF` to isolate the original centering feel, or `SUSPENSION_FFB ON` to re-enable it. `STATUS` reports its state.
+- Diagnostics separate spring target, wheel count, peak suspension rate, ground-contact transition, suspension pulse, combined target and final force command.
+
+The effect was physically tested in ETS2: large bumps remained noticeable, while the speed-adaptive threshold and multi-wheel corroboration eliminated the spurious oscillations previously observed on smooth motorway driving. The effect remains a bounded low-rate transient, not high-frequency road texture; its landing cue depends on the game delivering a sampled airborne-to-ground transition. The observed SCS sample cadence of roughly 12–18 Hz cannot reproduce fine, high-frequency surface vibration.
 
 ### Passive telemetry diagnostic mode
 
@@ -95,7 +110,7 @@ The mode preserves native wheel setup and telemetry reception, but suppresses al
 
 ### Development roadmap: additional force-feedback effects
 
-Keep the verified centering model unchanged while adding each new effect independently on the `ffb-development` branch. Proposed order:
+Keep the verified centering and suspension effects unchanged while adding each new effect independently on its own development branch. The `suspension-bumps` work is complete and is being integrated into `master`. Proposed order:
 
 1. **Telemetry validation and baselines** — confirm the protocol-v3 wheel, suspension, vehicle-motion, and world-orientation channels in both ETS2 and ATS; record clean baseline logs.
 2. **Suspension and road-surface response** — derive low-amplitude, filtered vertical vibration from suspension deflection and wheel-ground/substance data. Start with one axle/wheel signal and verify its scale and sign.

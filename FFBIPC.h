@@ -4,7 +4,8 @@
 // Same-user Unix-domain socket for the ETS2/ATS telemetry bridge.
 //
 // Legacy one-shot commands (newline optional):
-//   PING, STATUS, SHARED_PROBE, PROBE, FORCE <signed-intensity -127..127>, AUTO_FFB ON|OFF, STOP
+//   PING, STATUS, SHARED_PROBE, PROBE, FORCE <signed-intensity -127..127>,
+//   AUTO_FFB ON|OFF, SUSPENSION_FFB ON|OFF, STOP
 //
 // Persistent telemetry session (newline-delimited):
 //   HELLO FTW_TELEMETRY 3 <ETS2|ATS>
