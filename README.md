@@ -106,7 +106,7 @@ To inspect ETS2/ATS protocol-v3 telemetry without producing any wheel force, lau
 ./FreeTheWheel --telemetry-diagnostic
 ```
 
-The mode preserves native wheel setup and telemetry reception, but suppresses all force-feedback HID writes. `FORCE` and `AUTO_FFB ON` are rejected. The process output includes `FFB AUTO DIAG: output_mode=diagnostic-only` and `FFB WHEEL DIAG` lines. See [the telemetry protocol guide](docs/FFB_TELEMETRY_PROTOCOL.md#passive-telemetry-validation-mode) for interpretation and test conditions.
+The mode preserves native wheel setup and telemetry reception, but suppresses all force-feedback HID writes. `FORCE` and `AUTO_FFB ON` are rejected. The process output includes `FFB AUTO DIAG: output_mode=diagnostic-only`, `FFB WHEEL DIAG`, and one `FFB COLLISION SAMPLE` record per accepted driving sample. Collision records include linear/angular acceleration, acceleration jerk, velocity, sample interval, and suspension corroboration. They are diagnostic measurements only; no collision force is generated. See [the telemetry protocol guide](docs/FFB_TELEMETRY_PROTOCOL.md#passive-telemetry-validation-mode) for interpretation and test conditions.
 
 ### Development roadmap: additional force-feedback effects
 
