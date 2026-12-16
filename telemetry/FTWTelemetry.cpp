@@ -408,6 +408,49 @@ bool register_wheel_channels(const scs_telemetry_init_params_v101_t *init,
     return all_registered;
 }
 
+SCSAPI_VOID on_configuration(const scs_event_t, const void *event_info,
+                            const scs_context_t)
+{
+    if (!event_info) return;
+
+    const auto *configuration =
+        static_cast<const scs_telemetry_configuration_t *>(event_info);
+    if (!configuration->id ||
+        std::strcmp(configuration->id, SCS_TELEMETRY_CONFIG_substances) != 0) {
+        return;
+    }
+
+    log_game_message(SCS_LOG_TYPE_message, "substances table begin");
+    unsigned int entries = 0;
+    for (const scs_named_value_t *current = configuration->attributes;
+         current && current->name; ++current) {
+        if (std::strcmp(current->name, SCS_TELEMETRY_CONFIG_ATTRIBUTE_id) != 0 ||
+            current->value.type != SCS_VALUE_TYPE_string ||
+            !current->value.value_string.value) {
+            continue;
+        }
+
+        char line[512];
+        if (current->index == SCS_U32_NIL) {
+            std::snprintf(line, sizeof(line),
+                          "substance index=UNINDEXED id=%s",
+                          current->value.value_string.value);
+        } else {
+            std::snprintf(line, sizeof(line),
+                          "substance index=%u id=%s",
+                          static_cast<unsigned int>(current->index),
+                          current->value.value_string.value);
+        }
+        log_game_message(SCS_LOG_TYPE_message, line);
+        ++entries;
+    }
+
+    char summary[128];
+    std::snprintf(summary, sizeof(summary),
+                  "substances table end entries=%u", entries);
+    log_game_message(SCS_LOG_TYPE_message, summary);
+}
+
 SCSAPI_VOID on_event(const scs_event_t event, const void *, const scs_context_t)
 {
     if (event == SCS_TELEMETRY_EVENT_paused) {
@@ -468,7 +511,9 @@ extern "C" SCSAPI_RESULT scs_telemetry_init(
     const bool events_ok =
         init->register_for_event(SCS_TELEMETRY_EVENT_paused, on_event, nullptr) == SCS_RESULT_ok &&
         init->register_for_event(SCS_TELEMETRY_EVENT_started, on_event, nullptr) == SCS_RESULT_ok &&
-        init->register_for_event(SCS_TELEMETRY_EVENT_frame_end, on_event, nullptr) == SCS_RESULT_ok;
+        init->register_for_event(SCS_TELEMETRY_EVENT_frame_end, on_event, nullptr) == SCS_RESULT_ok &&
+        init->register_for_event(SCS_TELEMETRY_EVENT_configuration,
+                                 on_configuration, nullptr) == SCS_RESULT_ok;
 
     if (!events_ok) {
         log_game_message(SCS_LOG_TYPE_error, "event registration failed");
