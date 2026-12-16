@@ -74,6 +74,9 @@ static bool telemetrySequenceValid = false;
 static uint32_t lastTelemetrySequence = 0;
 static std::vector<std::string> substanceCatalog;
 
+// Resolved against the active game-session substances catalog.
+static std::string substanceName(uint32_t index);
+
 // Previous accepted SCS motion sample, used only for diagnostic derivatives.
 static bool diagnosticMotionPreviousValid = false;
 static uint64_t diagnosticMotionPreviousTimeMs = 0;
