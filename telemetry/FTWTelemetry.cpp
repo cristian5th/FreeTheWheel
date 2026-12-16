@@ -425,7 +425,7 @@ bool encode_substance_id(const char *id, char *encoded, size_t capacity)
         encoded[used++] = hex[*p >> 4];
         encoded[used++] = hex[*p & 0x0f];
     }
-    encoded[used] = '\\0';
+    encoded[used] = '\0';
     return used > 0;
 }
 
@@ -433,7 +433,7 @@ void send_substance_configuration(const scs_telemetry_configuration_t *configura
 {
     if (!configuration || g_ipc_fd < 0) return;
 
-    if (!send_record("SUBSTANCES 3 BEGIN\\n")) return;
+    if (!send_record("SUBSTANCES 3 BEGIN\n")) return;
 
     unsigned int entries = 0;
     for (const scs_named_value_t *current = configuration->attributes;
@@ -454,7 +454,7 @@ void send_substance_configuration(const scs_telemetry_configuration_t *configura
         }
 
         char record[320];
-        std::snprintf(record, sizeof(record), "SUBSTANCE 3 %u %s\\n",
+        std::snprintf(record, sizeof(record), "SUBSTANCE 3 %u %s\n",
                       static_cast<unsigned int>(current->index), encoded);
         if (!send_record(record)) return;
         ++entries;
@@ -462,7 +462,7 @@ void send_substance_configuration(const scs_telemetry_configuration_t *configura
 
     char end_record[96];
     std::snprintf(end_record, sizeof(end_record),
-                  "SUBSTANCES 3 END %u\\n", entries);
+                  "SUBSTANCES 3 END %u\n", entries);
     if (send_record(end_record)) {
         char summary[128];
         std::snprintf(summary, sizeof(summary),
