@@ -71,6 +71,7 @@ static TelemetrySample latestTelemetrySample;
 static std::chrono::steady_clock::time_point lastTelemetryAccepted{};
 static bool telemetrySequenceValid = false;
 static uint32_t lastTelemetrySequence = 0;
+static std::vector<std::string> substanceCatalog;
 
 // Previous accepted SCS motion sample, used only for diagnostic derivatives.
 static bool diagnosticMotionPreviousValid = false;
@@ -555,13 +556,15 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         fprintf(stderr, "FFB WHEEL DIAG:");
         for (size_t i = 0; i < 16; ++i) {
             const auto &wheel = sample.wheels[i];
+            const std::string surface = substanceName(wheel.substance);
             fprintf(stderr,
                     " w%02zu{steer=%.5frot/%.1fdeg,omega=%.5frps/%.1frpm,"
-                    "ground=%u,susp=%.4fm,substance=%u}",
+                    "ground=%u,susp=%.4fm,substance=%u:%s}",
                     i, wheel.steering, wheel.steering * 360.0,
                     wheel.angularVelocity, wheel.angularVelocity * 60.0,
                     wheel.onGround ? 1U : 0U, wheel.suspension,
-                    static_cast<unsigned int>(wheel.substance));
+                    static_cast<unsigned int>(wheel.substance),
+                    surface.empty() ? "unknown" : surface.c_str());
         }
         fprintf(stderr, "\n");
     }
@@ -768,6 +771,102 @@ static std::vector<std::string> splitFields(const char *line)
     }
 
     return fields;
+}
+
+
+struct PendingSubstanceCatalog {
+    bool active = false;
+    size_t entries = 0;
+    std::vector<std::pair<uint32_t, std::string>> values;
+};
+
+// 0 = unrelated record, 1 = accepted catalog record, -1 = malformed record.
+static int processSubstanceCatalogRecord(
+    const char *line, PendingSubstanceCatalog *pending)
+{
+    if (!line || !pending) return -1;
+    const auto fields = splitFields(line);
+    if (fields.empty() ||
+        (fields[0] != "SUBSTANCES" && fields[0] != "SUBSTANCE")) return 0;
+
+    if (fields.size() == 3 && fields[0] == "SUBSTANCES" &&
+        fields[1] == "3" && fields[2] == "BEGIN") {
+        pending->active = true;
+        pending->entries = 0;
+        pending->values.clear();
+        return 1;
+    }
+
+    if (fields.size() == 4 && fields[0] == "SUBSTANCE" &&
+        fields[1] == "3" && pending->active) {
+        uint64_t index = 0;
+        if (!parseUnsigned(fields[2].c_str(), 4095, &index) ||
+            fields[3].empty() || fields[3].size() > 256 ||
+            (fields[3].size() % 2) != 0) return -1;
+
+        std::string decoded;
+        decoded.reserve(fields[3].size() / 2);
+        auto hexValue = [](char ch) -> int {
+            if (ch >= '0' && ch <= '9') return ch - '0';
+            if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+            if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+            return -1;
+        };
+        for (size_t i = 0; i < fields[3].size(); i += 2) {
+            const int high = hexValue(fields[3][i]);
+            const int low = hexValue(fields[3][i + 1]);
+            if (high < 0 || low < 0) return -1;
+            const unsigned char value =
+                static_cast<unsigned char>((high << 4) | low);
+            if (value < 0x21 || value == 0x7f) return -1;
+            decoded.push_back(static_cast<char>(value));
+        }
+        for (const auto &entry : pending->values) {
+            if (entry.first == static_cast<uint32_t>(index)) return -1;
+        }
+        pending->values.emplace_back(static_cast<uint32_t>(index),
+                                     std::move(decoded));
+        ++pending->entries;
+        return 1;
+    }
+
+    if (fields.size() == 4 && fields[0] == "SUBSTANCES" &&
+        fields[1] == "3" && fields[2] == "END" && pending->active) {
+        uint64_t declared = 0;
+        if (!parseUnsigned(fields[3].c_str(), 4096, &declared) ||
+            declared != pending->entries || pending->values.empty()) return -1;
+
+        uint32_t maxIndex = 0;
+        for (const auto &entry : pending->values)
+            maxIndex = std::max(maxIndex, entry.first);
+        std::vector<std::string> committed(
+            static_cast<size_t>(maxIndex) + 1);
+        for (const auto &entry : pending->values)
+            committed[entry.first] = entry.second;
+
+        pthread_mutex_lock(&telemetryMutex);
+        substanceCatalog = std::move(committed);
+        pthread_mutex_unlock(&telemetryMutex);
+
+        fprintf(stderr,
+                "FFB IPC: committed dynamic substances catalog (%zu entries, max index %u).\n",
+                pending->entries, maxIndex);
+        pending->active = false;
+        pending->entries = 0;
+        pending->values.clear();
+        return 1;
+    }
+
+    return -1;
+}
+
+static std::string substanceName(uint32_t index)
+{
+    pthread_mutex_lock(&telemetryMutex);
+    std::string name = index < substanceCatalog.size()
+        ? substanceCatalog[index] : std::string{};
+    pthread_mutex_unlock(&telemetryMutex);
+    return name;
 }
 
 static bool parseHello(const char *line, const char **game)
@@ -1119,6 +1218,7 @@ static void *clientMain(void *argument)
     bool telemetryMode = false;
     bool firstLine = true;
     bool done = false;
+    PendingSubstanceCatalog pendingSubstances;
 
     while (!done) {
         char input[512];
@@ -1192,7 +1292,14 @@ static void *clientMain(void *argument)
                         done = true;
                     }
                 } else if (telemetryMode) {
-                    if (strcmp(line, "STOP") == 0) {
+                    const int catalogResult =
+                        processSubstanceCatalogRecord(line, &pendingSubstances);
+                    if (catalogResult < 0) {
+                        replyLine(fd, "ERR invalid_substances_catalog\n");
+                        done = true;
+                    } else if (catalogResult > 0) {
+                        // Catalog records are control-plane updates, not samples.
+                    } else if (strcmp(line, "STOP") == 0) {
                         IOReturn stopResult = stopTelemetryOutput();
                         char response[96];
                         snprintf(response, sizeof(response), "STOP result=%08x\n",
