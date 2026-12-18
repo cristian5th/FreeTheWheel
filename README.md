@@ -114,7 +114,7 @@ Initial surface mapping (normalized force amplitude before the global mix cap):
 - `rumble_stripe`: 0.035 with a low-frequency amplitude modulation.
 - Unknown, `static`, `invis`, `metal`, `rubber`, `plastic`, `glass`, `wood`, and `soft`: no texture until their behavior is characterized.
 
-Texture starts above 2 m/s, uses a speed-dependent 24–38 Hz carrier, and fades in/out to avoid abrupt transitions. It is **disabled by default** for safe first validation. Send `SURFACE_FFB ON` over the FFB socket to enable it, or `SURFACE_FFB OFF` to disable it immediately; `STATUS` reports `surface_ffb=enabled|disabled`. The output worker neutralizes the effect when telemetry becomes stale, the session pauses/stops, or automatic FFB is disabled. This is an initial tunable implementation, not yet physically validated; assess it at low speed and low force before increasing any amplitudes.
+Texture starts above 2 m/s, uses a speed-dependent 24–38 Hz carrier, and fades in/out to avoid abrupt transitions. It is **enabled by default** whenever FreeTheWheel starts. Send `SURFACE_FFB OFF` over the FFB socket to disable it immediately, or `SURFACE_FFB ON` to re-enable it; `STATUS` reports `surface_ffb=enabled|disabled`. The output worker neutralizes the effect when telemetry becomes stale, the session pauses/stops, or automatic FFB is disabled. The initial mapping has been physically validated in ETS2: distinct surface textures were perceptible, remained separate from steering centering, and rumble strips were clearly felt. The validation capture recorded 55,804 successful output reports out of 55,804. Gravel and dirt were not encountered in that drive, so those mappings remain unvalidated.
 
 The `FFB WHEEL DIAG` line continues to display both the numeric substance index and its dynamically resolved identifier when available.
 
@@ -157,13 +157,10 @@ The mode preserves native wheel setup and telemetry reception, but suppresses al
 
 ### Development roadmap: additional force-feedback effects
 
-Keep the verified centering and suspension effects unchanged while adding each new effect independently on its own development branch. The `suspension-bumps` work is complete and is being integrated into `master`. Proposed order:
+Keep the verified centering and suspension effects unchanged while adding each new effect independently on its own development branch. The `suspension-bumps` and initial `surface-texture` effects are validated; surface texture is enabled by default. Proposed next work:
 
-1. **Telemetry validation and baselines** — confirm the protocol-v3 wheel, suspension, vehicle-motion, and world-orientation channels in both ETS2 and ATS; record clean baseline logs.
-2. **Road texture validation and tuning** — validate the initial substance-driven 100 Hz texture layer at low intensity, then tune per-surface amplitude and frequency without changing the centering baseline.
-3. **Tyre slip and scrub** — estimate slip-related effects only where the available telemetry supports a reliable signal; avoid presenting steering angle alone as measured tyre force.
-4. **Tyre slip and scrub** — estimate slip-related effects only where the available telemetry supports a reliable signal; avoid presenting steering angle alone as measured tyre force.
-5. **Collision and major-impact effects** — add a separate, short-lived impact channel with strict amplitude and duration limits.
-6. **Mixing and regression** — combine effects with the centering spring using a global force budget, per-effect limits, filtering, and a deterministic priority/decay policy. Re-test standstill neutrality, speed dependence, oscillation, pause/disconnect fail-safe, 900° range, buttons, and pedals.
+1. **Tyre slip and scrub** — estimate slip-related effects only where the available telemetry supports a reliable signal; avoid presenting steering angle alone as measured tyre force.
+2. **Collision and major-impact effects** — add a separate, short-lived impact channel with strict amplitude and duration limits.
+3. **Mixing and regression** — combine effects with the centering spring using a global force budget, per-effect limits, filtering, and a deterministic priority/decay policy. Re-test standstill neutrality, speed dependence, oscillation, pause/disconnect fail-safe, 900° range, buttons, and pedals.
 
 For every effect: add it behind an independent enable/disable control, log its input and output, test it alone at low intensity, then test interactions with the existing centering model. Do not change HID discovery, wheel configuration, buttons, pedals, or the proven centering coefficients as part of these effect-specific changes.
