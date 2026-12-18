@@ -104,7 +104,19 @@ The telemetry plugin does not contain a hard-coded list of surface types. On eve
 
 The catalog is transferred as a bounded transaction (begin, indexed entries, end/count). FreeTheWheel validates indices, identifiers, duplicate indices and the declared entry count, then replaces the active catalog only after the complete update is valid. An incomplete or malformed update is discarded; unknown or unmapped wheel substance indices remain `unknown`. The current catalog is cleared when a new game telemetry session takes ownership, so an ETS2 catalog cannot leak into an ATS session.
 
-The catalog is metadata for interpreting the existing `truck.wheel.substance` index. It does not yet generate surface vibration or alter force output. The `FFB WHEEL DIAG` line displays both the numeric substance index and its dynamically resolved identifier when available.
+The catalog also drives an initial, deliberately low-amplitude surface-texture layer. The telemetry callback selects the strongest known grounded-wheel surface by its resolved identifier; it does not assume fixed numeric indices or wheel ordering. Continuous texture is synthesized by a separate 100 Hz output worker rather than by the 12–18 Hz telemetry callback, and is mixed with the existing spring and suspension pulse under the same global ±0.70 force cap.
+
+Initial surface mapping (normalized force amplitude before the global mix cap):
+
+- `road_smooth` / `ice`: 0.002; `road`: 0.003; `concrete`: 0.005.
+- `snow` / `road_snow`: 0.006; `grass`: 0.010.
+- `dirt`: 0.012; `road_dirt`: 0.014; `road_coarse`: 0.018; `gravel`: 0.025.
+- `rumble_stripe`: 0.035 with a low-frequency amplitude modulation.
+- Unknown, `static`, `invis`, `metal`, `rubber`, `plastic`, `glass`, `wood`, and `soft`: no texture until their behavior is characterized.
+
+Texture starts above 2 m/s, uses a speed-dependent 24–38 Hz carrier, and fades in/out to avoid abrupt transitions. It is **disabled by default** for safe first validation. Send `SURFACE_FFB ON` over the FFB socket to enable it, or `SURFACE_FFB OFF` to disable it immediately; `STATUS` reports `surface_ffb=enabled|disabled`. The output worker neutralizes the effect when telemetry becomes stale, the session pauses/stops, or automatic FFB is disabled. This is an initial tunable implementation, not yet physically validated; assess it at low speed and low force before increasing any amplitudes.
+
+The `FFB WHEEL DIAG` line continues to display both the numeric substance index and its dynamically resolved identifier when available.
 
 ### Installing the ETS2 / ATS telemetry plugin
 
@@ -148,8 +160,8 @@ The mode preserves native wheel setup and telemetry reception, but suppresses al
 Keep the verified centering and suspension effects unchanged while adding each new effect independently on its own development branch. The `suspension-bumps` work is complete and is being integrated into `master`. Proposed order:
 
 1. **Telemetry validation and baselines** — confirm the protocol-v3 wheel, suspension, vehicle-motion, and world-orientation channels in both ETS2 and ATS; record clean baseline logs.
-2. **Suspension and road-surface response** — derive low-amplitude, filtered vertical vibration from suspension deflection and wheel-ground/substance data. Start with one axle/wheel signal and verify its scale and sign.
-3. **Road texture and bumps** — distinguish continuous surface texture from discrete bump/impact events; use bounded impulses and decay envelopes so a bump cannot become a sustained force.
+2. **Road texture validation and tuning** — validate the initial substance-driven 100 Hz texture layer at low intensity, then tune per-surface amplitude and frequency without changing the centering baseline.
+3. **Tyre slip and scrub** — estimate slip-related effects only where the available telemetry supports a reliable signal; avoid presenting steering angle alone as measured tyre force.
 4. **Tyre slip and scrub** — estimate slip-related effects only where the available telemetry supports a reliable signal; avoid presenting steering angle alone as measured tyre force.
 5. **Collision and major-impact effects** — add a separate, short-lived impact channel with strict amplitude and duration limits.
 6. **Mixing and regression** — combine effects with the centering spring using a global force budget, per-effect limits, filtering, and a deterministic priority/decay policy. Re-test standstill neutrality, speed dependence, oscillation, pause/disconnect fail-safe, 900° range, buttons, and pedals.
