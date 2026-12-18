@@ -5,7 +5,7 @@
 //
 // Legacy one-shot commands (newline optional):
 //   PING, STATUS, SHARED_PROBE, PROBE, FORCE <signed-intensity -127..127>,
-//   AUTO_FFB ON|OFF, SUSPENSION_FFB ON|OFF, STOP
+//   AUTO_FFB ON|OFF, SUSPENSION_FFB ON|OFF, SURFACE_FFB ON|OFF, STOP
 //
 // Persistent telemetry session (newline-delimited):
 //   HELLO FTW_TELEMETRY 3 <ETS2|ATS>
@@ -17,6 +17,14 @@
 //                        <wheel_angular_velocity> <wheel_steering>
 //     <DRIVING|PAUSED|STOPPED>
 //   STOP
+//   SUBSTANCES 3 BEGIN
+//   SUBSTANCE 3 <index> <hex-encoded-UTF8-id>
+//   SUBSTANCES 3 END <entry-count>
+//
+// The substances catalog is sent dynamically by the game plugin and is
+// replaced only after a complete, validated transaction. The
+// numeric wheel substance indices in telemetry samples are resolved against
+// the active session catalog; unknown indices remain unknown.
 //
 // A valid telemetry connection enables automatic centering output. The
 // speed-dependent spring uses the full signed DFGT force range (-127..127).

@@ -98,6 +98,53 @@ The suspension effect estimates per-wheel deflection rate from consecutive proto
 
 The effect was physically tested in ETS2: large bumps remained noticeable, while the speed-adaptive threshold and multi-wheel corroboration eliminated the spurious oscillations previously observed on smooth motorway driving. The effect remains a bounded low-rate transient, not high-frequency road texture; its landing cue depends on the game delivering a sampled airborne-to-ground transition. The observed SCS sample cadence of roughly 12–18 Hz cannot reproduce fine, high-frequency surface vibration.
 
+### Dynamic road-surface catalog
+
+The telemetry plugin does not contain a hard-coded list of surface types. On every game session, it receives the SCS `substances` configuration and sends the indexed identifiers to FreeTheWheel over the existing telemetry IPC connection. ETS2 and ATS provide their own catalog; a later game update can add, remove, or reorder entries without requiring a source-code table update.
+
+The catalog is transferred as a bounded transaction (begin, indexed entries, end/count). FreeTheWheel validates indices, identifiers, duplicate indices and the declared entry count, then replaces the active catalog only after the complete update is valid. An incomplete or malformed update is discarded; unknown or unmapped wheel substance indices remain `unknown`. The current catalog is cleared when a new game telemetry session takes ownership, so an ETS2 catalog cannot leak into an ATS session.
+
+The catalog also drives an initial, deliberately low-amplitude surface-texture layer. The telemetry callback selects the strongest known grounded-wheel surface by its resolved identifier; it does not assume fixed numeric indices or wheel ordering. Continuous texture is synthesized by a separate 100 Hz output worker rather than by the 12–18 Hz telemetry callback, and is mixed with the existing spring and suspension pulse under the same global ±0.70 force cap.
+
+Initial surface mapping (normalized force amplitude before the global mix cap):
+
+- `road_smooth` / `ice`: 0.002; `road`: 0.003; `concrete`: 0.005.
+- `snow` / `road_snow`: 0.006; `grass`: 0.010.
+- `dirt`: 0.012; `road_dirt`: 0.014; `road_coarse`: 0.018; `gravel`: 0.025.
+- `rumble_stripe`: 0.035 with a low-frequency amplitude modulation.
+- Unknown, `static`, `invis`, `metal`, `rubber`, `plastic`, `glass`, `wood`, and `soft`: no texture until their behavior is characterized.
+
+Texture starts above 2 m/s, uses a speed-dependent 24–38 Hz carrier, and fades in/out to avoid abrupt transitions. It is **enabled by default** whenever FreeTheWheel starts. Send `SURFACE_FFB OFF` over the FFB socket to disable it immediately, or `SURFACE_FFB ON` to re-enable it; `STATUS` reports `surface_ffb=enabled|disabled`. The output worker neutralizes the effect when telemetry becomes stale, the session pauses/stops, or automatic FFB is disabled. The initial mapping has been physically validated in ETS2: distinct surface textures were perceptible, remained separate from steering centering, and rumble strips were clearly felt. The validation capture recorded 55,804 successful output reports out of 55,804. Gravel and dirt were not encountered in that drive, so those mappings remain unvalidated.
+
+The `FFB WHEEL DIAG` line continues to display both the numeric substance index and its dynamically resolved identifier when available.
+
+### Installing the ETS2 / ATS telemetry plugin
+
+The game-side telemetry integration is a separate plugin. Build it from the repository root with:
+
+```sh
+make telemetry-probe
+```
+
+This produces exactly one file that must be copied into each game's plugin directory:
+
+- `telemetry/libFTWTelemetry.dylib` → `Euro Truck Simulator 2.app/Contents/MacOS/plugins/`
+- `telemetry/libFTWTelemetry.dylib` → `American Truck Simulator.app/Contents/MacOS/plugins/`
+
+The destination is the `plugins` directory inside each game's app bundle (create that directory if it does not exist). The same compiled `.dylib` is used by both games; the plugin identifies ETS2 versus ATS from the SCS SDK game ID. **No other FreeTheWheel source, header, executable, or SDK file is copied into either game directory.** The `FreeTheWheel` executable is built separately with `make` and launched by the user; it must remain running while playing so the plugin can connect to its IPC socket.
+
+Example for a Steam library mounted at `/Volumes/Reciberga/SteamLibrary`:
+
+```sh
+ETS2="/Volumes/Reciberga/SteamLibrary/steamapps/common/Euro Truck Simulator 2/Euro Truck Simulator 2.app/Contents/MacOS/plugins"
+ATS="/Volumes/Reciberga/SteamLibrary/steamapps/common/American Truck Simulator/American Truck Simulator.app/Contents/MacOS/plugins"
+mkdir -p "$ETS2" "$ATS"
+cp telemetry/libFTWTelemetry.dylib "$ETS2/"
+cp telemetry/libFTWTelemetry.dylib "$ATS/"
+```
+
+Rebuild and recopy the `.dylib` to both destinations whenever the telemetry plugin changes. Build the `FreeTheWheel` executable from the same branch/revision as the plugin: the dynamic catalog records are an additive protocol-v3 extension, so an older IPC server does not understand them. ETS2 and ATS each load their own copy from their respective app bundle.
+
 ### Passive telemetry diagnostic mode
 
 To inspect ETS2/ATS protocol-v3 telemetry without producing any wheel force, launch:
@@ -110,13 +157,10 @@ The mode preserves native wheel setup and telemetry reception, but suppresses al
 
 ### Development roadmap: additional force-feedback effects
 
-Keep the verified centering and suspension effects unchanged while adding each new effect independently on its own development branch. The `suspension-bumps` work is complete and is being integrated into `master`. Proposed order:
+Keep the verified centering and suspension effects unchanged while adding each new effect independently on its own development branch. The `suspension-bumps` and initial `surface-texture` effects are validated; surface texture is enabled by default. Proposed next work:
 
-1. **Telemetry validation and baselines** — confirm the protocol-v3 wheel, suspension, vehicle-motion, and world-orientation channels in both ETS2 and ATS; record clean baseline logs.
-2. **Suspension and road-surface response** — derive low-amplitude, filtered vertical vibration from suspension deflection and wheel-ground/substance data. Start with one axle/wheel signal and verify its scale and sign.
-3. **Road texture and bumps** — distinguish continuous surface texture from discrete bump/impact events; use bounded impulses and decay envelopes so a bump cannot become a sustained force.
-4. **Tyre slip and scrub** — estimate slip-related effects only where the available telemetry supports a reliable signal; avoid presenting steering angle alone as measured tyre force.
-5. **Collision and major-impact effects** — add a separate, short-lived impact channel with strict amplitude and duration limits.
-6. **Mixing and regression** — combine effects with the centering spring using a global force budget, per-effect limits, filtering, and a deterministic priority/decay policy. Re-test standstill neutrality, speed dependence, oscillation, pause/disconnect fail-safe, 900° range, buttons, and pedals.
+1. **Tyre slip and scrub** — estimate slip-related effects only where the available telemetry supports a reliable signal; avoid presenting steering angle alone as measured tyre force.
+2. **Collision and major-impact effects** — add a separate, short-lived impact channel with strict amplitude and duration limits.
+3. **Mixing and regression** — combine effects with the centering spring using a global force budget, per-effect limits, filtering, and a deterministic priority/decay policy. Re-test standstill neutrality, speed dependence, oscillation, pause/disconnect fail-safe, 900° range, buttons, and pedals.
 
 For every effect: add it behind an independent enable/disable control, log its input and output, test it alone at low intensity, then test interactions with the existing centering model. Do not change HID discovery, wheel configuration, buttons, pedals, or the proven centering coefficients as part of these effect-specific changes.
