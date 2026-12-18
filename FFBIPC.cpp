@@ -101,6 +101,9 @@ static bool surfaceRumbleStripe = false;
 static double surfaceTextureEnvelope = 0.0;
 static double surfaceTexturePhase = 0.0;
 static double surfaceTextureOutput = 0.0;
+static uint64_t telemetryOutputReports = 0;
+static uint64_t telemetryOutputSuccesses = 0;
+static uint64_t telemetryNeutralReports = 0;
 static double previousWheelSuspension[16] = {};
 static bool previousWheelSuspensionValid[16] = {};
 static bool previousWheelGround[16] = {};
@@ -202,9 +205,6 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     static auto diagnosticWindowStart = std::chrono::steady_clock::time_point{};
     static uint64_t diagnosticSamples = 0;
     static uint64_t diagnosticZeroSamples = 0;
-    static uint64_t diagnosticForceReports = 0;
-    static uint64_t diagnosticForceSuccesses = 0;
-    static uint64_t diagnosticNeutralReports = 0;
     static uint64_t diagnosticSuspensionEvents = 0;
     static IOReturn diagnosticLastResult = kIOReturnSuccess;
 
@@ -513,6 +513,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 "steer_in=%.4f steer_rate_per_s=%.4f speed_gain=%.4f "
                 "spring_component=%.4f damping_component=%.4f "
                 "spring_target_norm=%.4f suspension_enabled=%d suspension_wheels=%zu "
+                "surface_enabled=%d surface_target_norm=%.4f surface_hz=%.1f surface_rumble=%d "
                 "suspension_peak_rate_mps=%.3f suspension_rate_threshold_mps=%.3f "
                 "suspension_corroborating_wheels=%zu suspension_contact=%d "
                 "suspension_pulse_norm=%.4f suspension_events=%llu "
@@ -548,20 +549,23 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 sample.steering, steeringRate, speedGain,
                 springComponent, dampingComponent,
                 springTarget, suspensionFFBEnabled ? 1 : 0,
-                suspensionWheelCount, suspensionPeakRate,
+                suspensionWheelCount,
+                surfaceFFBEnabled ? 1 : 0, surfaceTextureTarget,
+                surfaceTextureFrequency, surfaceRumbleStripe ? 1 : 0,
+                suspensionPeakRate,
                 suspensionRateThreshold, suspensionCorroboratingWheels,
                 suspensionContactImpact ? 1 : 0, suspensionPulse,
                 static_cast<unsigned long long>(diagnosticSuspensionEvents),
                 target, filteredForce, force,
                 static_cast<unsigned long long>(diagnosticSamples),
                 static_cast<unsigned long long>(diagnosticZeroSamples),
-                static_cast<unsigned long long>(diagnosticForceReports),
-                static_cast<unsigned long long>(diagnosticForceSuccesses),
-                static_cast<unsigned long long>(diagnosticNeutralReports),
+                static_cast<unsigned long long>(telemetryOutputReports),
+                static_cast<unsigned long long>(telemetryOutputSuccesses),
+                static_cast<unsigned long long>(telemetryNeutralReports),
                 static_cast<unsigned int>(diagnosticLastResult));
         diagnosticSamples = diagnosticZeroSamples = 0;
-        diagnosticForceReports = diagnosticForceSuccesses = 0;
-        diagnosticNeutralReports = 0;
+        telemetryOutputReports = telemetryOutputSuccesses = 0;
+        telemetryNeutralReports = 0;
         diagnosticSuspensionEvents = 0;
         diagnosticLastResult = kIOReturnSuccess;
         diagnosticWindowStart = diagnosticNow;
@@ -651,8 +655,10 @@ static void *telemetryOutputMain(void *)
 
         IOReturn result = kIOReturnSuccess;
         if (force == 0) {
-            if (telemetryOutputActive)
+            if (telemetryOutputActive) {
+                ++telemetryNeutralReports;
                 result = neutralizeTelemetryEffectLocked();
+            }
         } else {
             if (!IsNativeDFGTAvailable()) {
                 result = kIOReturnNoDevice;
@@ -664,9 +670,12 @@ static void *telemetryOutputMain(void *)
                 const UInt8 report[7] = {
                     0x11, 0x08, static_cast<UInt8>(0x80 + force), 0x80, 0, 0, 0
                 };
+                ++telemetryOutputReports;
                 result = SendNativeDFGTOutputReport(report, 7);
-                if (result == kIOReturnSuccess)
+                if (result == kIOReturnSuccess) {
+                    ++telemetryOutputSuccesses;
                     ffbActive = telemetryOutputActive = true;
+                }
             }
         }
 
