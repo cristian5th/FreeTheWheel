@@ -82,7 +82,7 @@ Each of the 16 wheel slots contains five values in index order (0 through 15):
 
 `<suspension_deflection_m> <on_ground_0_or_1> <substance_id> <wheel_angular_velocity_rps> <wheel_steering_rotations> `
 
-Vehicle-space vectors use the SCS SDK axes: X right, Y up, Z backwards. Linear velocity is in m/s; angular velocity is in rotations/s; linear acceleration is in m/s²; angular acceleration is in rotations/s². `world_heading` is the world Euler heading in turns ([0,1) maps to 0–360 degrees); `world_pitch` and `world_roll` use the normalized SCS Euler units. Wheel channels are indexed per the SCS SDK. A slot without a current value retains its initialized neutral/default value.
+Vehicle-space vectors use the SCS SDK axes: X right, Y up, Z backwards. Linear velocity is in m/s; angular velocity is in rotations/s; linear acceleration is in m/s²; angular acceleration is in rotations/s². `world_heading` is the world Euler heading in turns ([0,1) maps to 0–360 degrees); `world_pitch` and `world_roll` use the normalized SCS Euler units. Wheel channels are indexed per the SCS SDK. A slot without a current value retains its initialized neutral/default value. The passive `FFB COLLISION SAMPLE` diagnostic preserves angular acceleration in the SDK's native rotations/s² units; its finite-difference angular jerk is therefore rotations/s³. These are not radians-based values.
 
 The plugin registers these SCS channels:
 - Existing: `truck.speed`, `truck.effective.steering`, `truck.engine.rpm`.
