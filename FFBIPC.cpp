@@ -537,9 +537,9 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 "velocity_mps=(%.3f,%.3f,%.3f) "
                 "angular_velocity_rps=(%.4f,%.4f,%.4f) "
                 "accel_mps2=(%.3f,%.3f,%.3f) accel_norm_mps2=%.3f "
-                "angular_accel_rad_s2=(%.4f,%.4f,%.4f) angular_accel_norm_rad_s2=%.4f "
+                "angular_accel_rps2=(%.4f,%.4f,%.4f) angular_accel_norm_rps2=%.4f "
                 "linear_jerk_mps3=(%.3f,%.3f,%.3f) linear_jerk_norm_mps3=%.3f "
-                "angular_jerk_rad_s3=(%.4f,%.4f,%.4f) angular_jerk_norm_rad_s3=%.4f "
+                "angular_jerk_rps3=(%.4f,%.4f,%.4f) angular_jerk_norm_rps3=%.4f "
                 "dv_local_dt_mps2=(%.3f,%.3f,%.3f) motion_dt_ms=%.1f "
                 "suspension_peak_rate_mps=%.3f suspension_wheels=%zu "
                 "suspension_corroborating_wheels=%zu suspension_contact=%d\n",
