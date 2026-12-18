@@ -92,7 +92,27 @@ The plugin registers these SCS channels:
 
 The diagnostic compares the wrapped frame-to-frame world-heading rate (converted from turns/s to rad/s) with local angular velocity Y (converted from rotations/s to rad/s). The comparison is logged only; it does not affect the force calculation.
 
-These additions provide inputs for later slip, suspension, road-surface and impact estimators. They do not yet generate those effects; the current force calculation remains the existing synthetic centering model.
+These additions feed the current suspension-transient and initial surface-texture estimators. They do not provide measured tire forces or a validated collision model. The initial surface layer is synthesized by the independent HID output worker described below.
+
+
+## Initial surface-texture output
+
+The server resolves each grounded wheel's substance index through the active session catalog. It selects the strongest mapped texture amplitude among grounded wheels; numeric indices and wheel-slot axle ordering are never assumed. The initial mapping is intentionally conservative:
+
+| Substance ID | Normalized amplitude |
+| --- | ---: |
+| `road_smooth`, `ice` | 0.002 |
+| `road` | 0.003 |
+| `concrete` | 0.005 |
+| `snow`, `road_snow` | 0.006 |
+| `grass` | 0.010 |
+| `dirt` | 0.012 |
+| `road_dirt` | 0.014 |
+| `road_coarse` | 0.018 |
+| `gravel` | 0.025 |
+| `rumble_stripe` | 0.035, with 6 Hz amplitude modulation |
+
+Unmapped and uncharacterized IDs produce no texture. Texture is active only above 2 m/s, uses a 24–38 Hz speed-dependent carrier, and fades in/out. It is disabled by default and controlled independently with `SURFACE_FFB ON|OFF`; `STATUS` reports `surface_ffb`. The output worker runs at 100 Hz and mixes texture with the steering spring and suspension pulse under the existing ±0.70 global force cap. It neutralizes output when automatic FFB is disabled or telemetry is stale/paused/stopped. This first mapping is an implementation baseline and still requires physical ETS2 validation before its amplitudes or frequency response are considered tuned.
 
 ## Server timing and fail-safe behavior
 
