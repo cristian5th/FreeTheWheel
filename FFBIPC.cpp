@@ -94,7 +94,7 @@ static double steeringPrevious = 0.0;
 // Wheel order is not assumed; the strongest indexed deflection change
 // triggers a short, alternating tactile pulse.
 static bool suspensionFFBEnabled = true;
-static bool surfaceFFBEnabled = false;
+static bool surfaceFFBEnabled = true;
 static double surfaceTextureTarget = 0.0;
 static double surfaceTextureFrequency = 28.0;
 static bool surfaceRumbleStripe = false;
@@ -1485,6 +1485,8 @@ static void *clientMain(void *argument)
                 strcmp(line, "AUTO_FFB OFF") == 0 ||
                 strcmp(line, "SUSPENSION_FFB ON") == 0 ||
                 strcmp(line, "SUSPENSION_FFB OFF") == 0 ||
+                strcmp(line, "SURFACE_FFB ON") == 0 ||
+                strcmp(line, "SURFACE_FFB OFF") == 0 ||
                 strcmp(line, "SHARED_PROBE") == 0 ||
                 strcmp(line, "PROBE") == 0 ||
                 strcmp(line, "STOP") == 0 ||
