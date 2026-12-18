@@ -1,6 +1,6 @@
 # FreeTheWheel telemetry IPC and force model (design)
 
-Status: initial runtime implementation on `ets2-synthetic-ffb`. Automatic output is disabled by default; enable explicitly with the legacy IPC command `AUTO_FFB ON`.
+Status: runtime implementation on `surface-texture`. Automatic centering starts when a valid telemetry session connects; the independent surface-texture layer is enabled by default and can be disabled with `SURFACE_FFB OFF`.
 
 ## Goals and invariants
 
@@ -112,7 +112,7 @@ The server resolves each grounded wheel's substance index through the active ses
 | `gravel` | 0.025 |
 | `rumble_stripe` | 0.035, with 6 Hz amplitude modulation |
 
-Unmapped and uncharacterized IDs produce no texture. Texture is active only above 2 m/s, uses a 24–38 Hz speed-dependent carrier, and fades in/out. It is disabled by default and controlled independently with `SURFACE_FFB ON|OFF`; `STATUS` reports `surface_ffb`. The output worker runs at 100 Hz and mixes texture with the steering spring and suspension pulse under the existing ±0.70 global force cap. It neutralizes output when automatic FFB is disabled or telemetry is stale/paused/stopped. This first mapping is an implementation baseline and still requires physical ETS2 validation before its amplitudes or frequency response are considered tuned.
+Unmapped and uncharacterized IDs produce no texture. Texture is active only above 2 m/s, uses a 24–38 Hz speed-dependent carrier, and fades in/out. It is enabled by default and controlled independently with `SURFACE_FFB ON|OFF`; `STATUS` reports `surface_ffb`. The output worker runs at 100 Hz and mixes texture with the steering spring and suspension pulse under the existing ±0.70 global force cap. It neutralizes output when automatic FFB is disabled or telemetry is stale/paused/stopped. Physical ETS2 validation confirmed perceptibly different surface textures, independence from the centering spring, and a distinct rumble-strip response. The validation capture recorded 55,804 successful HID output reports out of 55,804. The capture included road, concrete, grass, coarse road, snow and rumble strips; dirt and gravel were not encountered and remain unvalidated. These are validated initial amplitudes, not a claim that every catalog substance has been tested.
 
 ## Server timing and fail-safe behavior
 
