@@ -658,6 +658,26 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 suspensionPeakRate, suspensionWheelCount,
                 suspensionCorroboratingWheels,
                 suspensionContactImpact ? 1 : 0);
+
+        // Per-sample raw wheel/vehicle kinematics for tyre-slip and
+        // understeer analysis. Diagnostic-only mode never writes HID force.
+        // Keep wheel slots indexed and raw: do not infer axle order or tyre
+        // radius, and do not classify slip from these values yet.
+        fprintf(stderr,
+                "FFB TYRE SAMPLE: seq=%u dt_ms=%.1f speed_mps=%.3f "
+                "steer_in=%.5f yaw_rate_rad_s=%.5f "
+                "yaw_rate_rps=%.5f wheels=",
+                sample.sequence, diagnosticDeltaMs, sample.speedMps,
+                sample.steering, diagnosticLocalYawRateRadS,
+                sample.angularVelocity[1]);
+        for (size_t i = 0; i < 16; ++i) {
+            const auto &wheel = sample.wheels[i];
+            fprintf(stderr,
+                    "%sw%02zu{ground=%u,steer_rot=%.5f,omega_rps=%.5f}",
+                    i == 0 ? "" : ";", i, wheel.onGround ? 1U : 0U,
+                    wheel.steering, wheel.angularVelocity);
+        }
+        fprintf(stderr, "\\n");
     }
 
     const auto diagnosticNow = std::chrono::steady_clock::now();
