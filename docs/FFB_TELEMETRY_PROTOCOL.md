@@ -82,7 +82,7 @@ Each of the 16 wheel slots contains five values in index order (0 through 15):
 
 `<suspension_deflection_m> <on_ground_0_or_1> <substance_id> <wheel_angular_velocity_rps> <wheel_steering_rotations> `
 
-Vehicle-space vectors use the SCS SDK axes: X right, Y up, Z backwards. Linear velocity is in m/s; angular velocity is in rotations/s; linear acceleration is in m/s²; angular acceleration is in rotations/s². `world_heading` is the world Euler heading in turns ([0,1) maps to 0–360 degrees); `world_pitch` and `world_roll` use the normalized SCS Euler units. Wheel channels are indexed per the SCS SDK. A slot without a current value retains its initialized neutral/default value.
+Vehicle-space vectors use the SCS SDK axes: X right, Y up, Z backwards. Linear velocity is in m/s; angular velocity is in rotations/s; linear acceleration is in m/s²; angular acceleration is in rotations/s². `world_heading` is the world Euler heading in turns ([0,1) maps to 0–360 degrees); `world_pitch` and `world_roll` use the normalized SCS Euler units. Wheel channels are indexed per the SCS SDK. A slot without a current value retains its initialized neutral/default value. The passive `FFB COLLISION SAMPLE` diagnostic preserves angular acceleration in the SDK's native rotations/s² units; its finite-difference angular jerk is therefore rotations/s³. These are not radians-based values.
 
 The plugin registers these SCS channels:
 - Existing: `truck.speed`, `truck.effective.steering`, `truck.engine.rpm`.
@@ -92,7 +92,7 @@ The plugin registers these SCS channels:
 
 The diagnostic compares the wrapped frame-to-frame world-heading rate (converted from turns/s to rad/s) with local angular velocity Y (converted from rotations/s to rad/s). The comparison is logged only; it does not affect the force calculation.
 
-These additions feed the current suspension-transient and initial surface-texture estimators. They do not provide measured tire forces or a validated collision model. The initial surface layer is synthesized by the independent HID output worker described below.
+These additions feed the suspension-transient, surface-texture and collision-impact effects. They do not provide measured tire forces or tire aligning torque. The initial surface layer and collision pulse are synthesized by the independent HID output worker described below.
 
 
 ## Initial surface-texture output
@@ -114,6 +114,21 @@ The server resolves each grounded wheel's substance index through the active ses
 
 Unmapped and uncharacterized IDs produce no texture. Texture is active only above 2 m/s, uses a 24–38 Hz speed-dependent carrier, and fades in/out. It is enabled by default and controlled independently with `SURFACE_FFB ON|OFF`; `STATUS` reports `surface_ffb`. The output worker runs at 100 Hz and mixes texture with the steering spring and suspension pulse under the existing ±0.70 global force cap. It neutralizes output when automatic FFB is disabled or telemetry is stale/paused/stopped. Physical ETS2 validation confirmed perceptibly different surface textures, independence from the centering spring, and a distinct rumble-strip response. The validation capture recorded 55,804 successful HID output reports out of 55,804. The capture included road, concrete, grass, coarse road, snow and rumble strips; dirt and gravel were not encountered and remain unvalidated. These are validated initial amplitudes, not a claim that every catalog substance has been tested.
 
+## Validated collision-impact channel
+
+The collision effect is an independent transient mixed with the steering spring, suspension and surface layers. Linear-acceleration magnitude from SCS is the primary trigger. To reject isolated telemetry spikes, a candidate impact must also have at least one independent cue: a large finite-difference local velocity rate, a sampled wheel-ground transition, or simultaneous suspension movement on at least two wheel slots. Jerk is logged for analysis but is not used as a trigger because finite differences amplify sample noise.
+
+Current trigger and output parameters:
+
+- Trigger at linear-acceleration magnitude >= 4.5 m/s²; re-arm after it falls below 3.0 m/s².
+- No minimum speed gate: a genuine collision can reduce speed almost to zero before the peak acceleration sample is delivered.
+- Corroboration is local velocity-rate magnitude >= 4.0 m/s², a wheel-ground transition, or at least two wheel slots with suspension rate >= 0.22 m/s.
+- A latch groups consecutive qualifying samples into one event. A 450 ms cooldown prevents repeated pulses from the same impact.
+- Pulse magnitude is clamped to 0.22–0.42 normalized force, based on acceleration above the trigger threshold. The independent 100 Hz output worker applies a 200 ms exponential decay.
+- The pulse is added after the steering spring filter and mixed with suspension and surface effects under the shared ±0.70 global force limit.
+- `COLLISION_FFB ON|OFF` controls this channel independently; `STATUS` reports `collision_ffb`. The periodic `FFB AUTO DIAG` line reports its enable state, pulse amplitude and current linear-acceleration magnitude. Each accepted impact emits one `FFB COLLISION EVENT` record containing acceleration, local velocity-rate, suspension/contact corroboration, and pulse strength.
+
+Physical ETS2 testing with the Logitech Driving Force GT confirmed a perceptible impact when colliding with both stationary objects and moving vehicles. This validates those tested scenarios. It does not prove perfect classification for emergency braking, every curb strike, jumps, or all other high-acceleration events, and it does not validate ATS. The `--telemetry-diagnostic` mode continues to calculate diagnostics only and suppresses all HID force output.
 ## Server timing and fail-safe behavior
 
 - Accept no more than 100 samples/second; ignore excess samples rather than queueing them.
@@ -216,6 +231,9 @@ This flag leaves native wheel setup and the telemetry IPC server available, but 
 With the game running, inspect the FreeTheWheel process output:
 - `FFB AUTO DIAG: output_mode=diagnostic-only` reports sample timing, speed, local velocity/acceleration, angular motion, orientation, derived heading/motion rates, steering and the calculated candidate force.
 - `FFB WHEEL DIAG` reports all 16 indexed wheel slots: steering, angular velocity, ground contact, suspension deflection and substance ID.
+- `FFB COLLISION SAMPLE` emits one record for each accepted driving sample, including speed, local linear/angular velocity, SCS linear/angular acceleration and vector magnitudes, finite-difference linear/angular jerk (when available), sample interval, reconstructed local velocity derivative, and suspension/contact corroboration.
+
+These records are raw diagnostic measurements, not a collision classifier. Compare clean cruising, braking, cornering, rough-road driving, and controlled impacts before assigning thresholds or interpreting individual axes. Jerk is derived from consecutive samples and can amplify telemetry noise; use it together with acceleration, velocity change, suspension evidence, and repeatability.
 - The plugin's game log reports initialization, missing indexed wheel channel registrations, connection state and periodic frame/speed updates.
 
 Important interpretation:

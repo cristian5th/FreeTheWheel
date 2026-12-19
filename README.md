@@ -67,11 +67,11 @@ Socket path:
 
 `~/Library/Application Support/FreeTheWheel/ffb.sock`
 
-The IPC interface supports `PING`, `STATUS`, `FORCE -127..127`, `STOP`, `AUTO_FFB ON|OFF`, and the independent `SUSPENSION_FFB ON|OFF` switch. A valid protocol-v3 telemetry session from ETS2 or ATS enables automatic centering. The plugin sends vehicle motion, world orientation, and indexed wheel telemetry at up to 100 Hz. Stale telemetry (more than 300 ms), pause, stop, or disconnect neutralizes the automatic effect. The legacy manual force command has a 2-second watchdog.
+The IPC interface supports `PING`, `STATUS`, `FORCE -127..127`, `STOP`, `AUTO_FFB ON|OFF`, and independent `SUSPENSION_FFB ON|OFF`, `SURFACE_FFB ON|OFF`, and `COLLISION_FFB ON|OFF` switches. A valid protocol-v3 telemetry session from ETS2 or ATS enables automatic centering. The plugin sends vehicle motion, world orientation, and indexed wheel telemetry at up to 100 Hz. Stale telemetry (more than 300 ms), pause, stop, or disconnect neutralizes the automatic effect. The legacy manual force command has a 2-second watchdog.
 
 ### Current verified automatic-centering model
 
-The verified centering model provides a speed-dependent virtual steering spring with steering-rate damping. It is **not full tyre-force feedback**. The `suspension-bumps` branch developed and validated a separate suspension-transient effect; it does not represent continuous road texture, tyre slip, or collisions.
+The verified centering model provides a speed-dependent virtual steering spring with steering-rate damping. It is **not full tyre-force feedback**. The `suspension-bumps` branch developed and validated a separate suspension-transient effect. A separate collision-impact channel is implemented and physically validated in ETS2 for impacts with stationary and moving objects.
 
 - No automatic centering force while stationary; force begins above 0.5 m/s.
 - Steering deadband: 0.008 normalized input.
@@ -98,6 +98,19 @@ The suspension effect estimates per-wheel deflection rate from consecutive proto
 
 The effect was physically tested in ETS2: large bumps remained noticeable, while the speed-adaptive threshold and multi-wheel corroboration eliminated the spurious oscillations previously observed on smooth motorway driving. The effect remains a bounded low-rate transient, not high-frequency road texture; its landing cue depends on the game delivering a sampled airborne-to-ground transition. The observed SCS sample cadence of roughly 12–18 Hz cannot reproduce fine, high-frequency surface vibration.
 
+### Validated collision-impact feedback
+
+The collision channel is independent of the steering spring and suspension transient. It uses SCS linear-acceleration magnitude as its primary signal and requires corroboration from a large local velocity derivative, a sampled wheel-ground transition, or simultaneous suspension movement on at least two wheel slots. Jerk is diagnostic only; it is not used as a trigger because finite differences amplify telemetry noise.
+
+- Trigger threshold: 4.5 m/s²; re-arm below 3.0 m/s².
+- Corroboration: local velocity-rate magnitude of at least 4.0 m/s², a wheel-ground transition, or at least two wheel slots with suspension rate of at least 0.22 m/s.
+- No minimum speed gate, so impacts that bring the vehicle almost to a stop can still be detected.
+- Consecutive high-acceleration samples are latched as one event; a 450 ms cooldown limits repeated pulses from the same impact.
+- Pulse amplitude is bounded to 0.22–0.42 normalized force and scales with acceleration above the trigger threshold. The independent 100 Hz output worker applies a 200 ms exponential decay.
+- The pulse is added after the steering spring filter and mixed with suspension and surface effects under the shared ±0.70 global force limit.
+- It is enabled by default and can be controlled independently with `COLLISION_FFB OFF` or `COLLISION_FFB ON`; `STATUS` reports `collision_ffb=enabled|disabled`. Each accepted trigger emits an `FFB COLLISION EVENT` record with acceleration, velocity-rate, suspension/contact corroboration and pulse strength.
+
+Physical ETS2 testing confirmed a perceptible impact through the DFGT when colliding with both stationary objects and moving vehicles. This validates the effect for those tested scenarios; it does not establish that every high-acceleration event (for example emergency braking or every curb/jump condition) is classified perfectly, nor does it validate ATS. The `--telemetry-diagnostic` mode continues to suppress every HID force write.
 ### Dynamic road-surface catalog
 
 The telemetry plugin does not contain a hard-coded list of surface types. On every game session, it receives the SCS `substances` configuration and sends the indexed identifiers to FreeTheWheel over the existing telemetry IPC connection. ETS2 and ATS provide their own catalog; a later game update can add, remove, or reorder entries without requiring a source-code table update.
@@ -153,14 +166,13 @@ To inspect ETS2/ATS protocol-v3 telemetry without producing any wheel force, lau
 ./FreeTheWheel --telemetry-diagnostic
 ```
 
-The mode preserves native wheel setup and telemetry reception, but suppresses all force-feedback HID writes. `FORCE` and `AUTO_FFB ON` are rejected. The process output includes `FFB AUTO DIAG: output_mode=diagnostic-only` and `FFB WHEEL DIAG` lines. See [the telemetry protocol guide](docs/FFB_TELEMETRY_PROTOCOL.md#passive-telemetry-validation-mode) for interpretation and test conditions.
+The mode preserves native wheel setup and telemetry reception, but suppresses all force-feedback HID writes. `FORCE` and `AUTO_FFB ON` are rejected. The process output includes `FFB AUTO DIAG: output_mode=diagnostic-only`, `FFB WHEEL DIAG`, and one `FFB COLLISION SAMPLE` record per accepted driving sample. Collision records include linear/angular acceleration, acceleration jerk, velocity, sample interval, and suspension corroboration. Angular acceleration and its derived jerk are logged in the SCS native units (rotations/s² and rotations/s³), not radians. They are diagnostic measurements only; no collision force is generated. See [the telemetry protocol guide](docs/FFB_TELEMETRY_PROTOCOL.md#passive-telemetry-validation-mode) for interpretation and test conditions.
 
 ### Development roadmap: additional force-feedback effects
 
-Keep the verified centering and suspension effects unchanged while adding each new effect independently on its own development branch. The `suspension-bumps` and initial `surface-texture` effects are validated; surface texture is enabled by default. Proposed next work:
+Keep the verified centering, suspension, surface-texture and collision effects unchanged while adding each new effect independently on its own development branch. All four current effects have been physically validated in ETS2 within the scenarios documented above. ATS and untested edge cases remain outside that validation. Proposed next work:
 
 1. **Tyre slip and scrub** — estimate slip-related effects only where the available telemetry supports a reliable signal; avoid presenting steering angle alone as measured tyre force.
-2. **Collision and major-impact effects** — add a separate, short-lived impact channel with strict amplitude and duration limits.
-3. **Mixing and regression** — combine effects with the centering spring using a global force budget, per-effect limits, filtering, and a deterministic priority/decay policy. Re-test standstill neutrality, speed dependence, oscillation, pause/disconnect fail-safe, 900° range, buttons, and pedals.
+2. **Mixing and regression** — continue checking interactions between effects, global force budget, per-effect limits, filtering, and deterministic decay. Re-test standstill neutrality, speed dependence, false triggers during braking, pause/disconnect fail-safe, 900° range, buttons, and pedals.
 
 For every effect: add it behind an independent enable/disable control, log its input and output, test it alone at low intensity, then test interactions with the existing centering model. Do not change HID discovery, wheel configuration, buttons, pedals, or the proven centering coefficients as part of these effect-specific changes.
