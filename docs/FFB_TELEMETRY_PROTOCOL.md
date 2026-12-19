@@ -114,6 +114,21 @@ The server resolves each grounded wheel's substance index through the active ses
 
 Unmapped and uncharacterized IDs produce no texture. Texture is active only above 2 m/s, uses a 24–38 Hz speed-dependent carrier, and fades in/out. It is enabled by default and controlled independently with `SURFACE_FFB ON|OFF`; `STATUS` reports `surface_ffb`. The output worker runs at 100 Hz and mixes texture with the steering spring and suspension pulse under the existing ±0.70 global force cap. It neutralizes output when automatic FFB is disabled or telemetry is stale/paused/stopped. Physical ETS2 validation confirmed perceptibly different surface textures, independence from the centering spring, and a distinct rumble-strip response. The validation capture recorded 55,804 successful HID output reports out of 55,804. The capture included road, concrete, grass, coarse road, snow and rumble strips; dirt and gravel were not encountered and remain unvalidated. These are validated initial amplitudes, not a claim that every catalog substance has been tested.
 
+## Experimental collision-impact channel
+
+The development branch contains an independent collision pulse. Its primary signal is the magnitude of SCS linear acceleration. To reject isolated spikes, the classifier also requires at least one corroborating cue: a large finite-difference local velocity rate, a wheel-ground transition, or at least two wheel slots with simultaneous suspension rates of 0.30 m/s or greater. Jerk is logged for analysis but is not used as a trigger because finite differences amplify telemetry noise.
+
+The initial thresholds are deliberately conservative and are based on the captured ETS2 examples, not a broad validation set:
+
+- Trigger at linear acceleration magnitude >= 9.5 m/s²; re-arm after it falls below 5.5 m/s².
+- No minimum speed gate: a genuine collision can reduce speed almost to zero before the peak acceleration sample is delivered.
+- A latch groups consecutive qualifying samples into one event. A 450 ms cooldown further prevents repeated pulses from the same impact.
+- Pulse magnitude is clamped to 0.10–0.26 normalized force, based on acceleration above the trigger threshold. The independent 100 Hz output worker applies a 95 ms exponential decay.
+- The pulse is added after the steering spring filter and mixed with suspension and surface effects under the shared ±0.70 global force limit.
+- `COLLISION_FFB ON|OFF` controls this channel independently; `STATUS` reports `collision_ffb`. The periodic `FFB AUTO DIAG` line reports its enable state, pulse amplitude and current linear-acceleration magnitude.
+
+This classifier is experimental. A frontal-impact capture and a separate large-bump capture support the selected signal combination, but do not prove that all impacts can be distinguished from emergency braking, curb strikes, jumps or other high-acceleration events. Physical testing is required before calling the effect validated. The `--telemetry-diagnostic` mode still calculates diagnostics only and suppresses all HID force output.
+
 ## Server timing and fail-safe behavior
 
 - Accept no more than 100 samples/second; ignore excess samples rather than queueing them.
