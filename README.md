@@ -100,7 +100,7 @@ The effect was physically tested in ETS2: large bumps remained noticeable, while
 
 ### Validated collision-impact feedback
 
-The collision channel is independent of the steering spring and suspension transient. It uses SCS linear-acceleration magnitude as its primary signal and requires corroboration from a large local velocity derivative, a sampled wheel-ground transition, or simultaneous suspension movement on at least two wheel slots. Jerk is diagnostic only; it is not used as a trigger because finite differences amplify telemetry noise.
+The collision channel is independent of the steering spring and suspension transient. It uses SCS linear-acceleration magnitude as its primary signal and requires independent corroboration from a sampled wheel-ground transition or simultaneous suspension movement on at least two wheel slots. Local velocity derivatives are deliberately not accepted as corroboration because ordinary acceleration and braking produce the same signal. Jerk is diagnostic only; it is not used as a trigger because finite differences amplify telemetry noise.
 
 - Trigger threshold: 4.5 m/s²; re-arm below 3.0 m/s².
 - Corroboration: local velocity-rate magnitude of at least 4.0 m/s², a wheel-ground transition, or at least two wheel slots with suspension rate of at least 0.22 m/s.
