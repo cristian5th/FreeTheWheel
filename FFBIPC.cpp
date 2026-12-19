@@ -509,13 +509,15 @@ static void applyTelemetryForce(const TelemetrySample &sample)
             kTyreSlipCooldownSeconds;
     if (tyreSlipFFBEnabled && !telemetryDiagnosticOnly &&
         tyreSlipCooldownElapsed &&
-        (tractionSlipStreak == 2 || brakingLockStreak == 2)) {
-        const bool traction = tractionSlipStreak == 2;
+        (tractionSlipStreak >= 2 || brakingLockStreak >= 2)) {
+        const bool traction = tractionSlipStreak >= 2;
         tyreSlipEnvelope = traction ? 0.075 : 0.090;
         tyreSlipFrequency = traction ? 28.0 : 21.0;
         tyreSlipPhase = 0.0;
         tyreSlipLastTrigger = now;
         tyreSlipLastTriggerValid = true;
+        tractionSlipStreak = 0;
+        brakingLockStreak = 0;
         std::fprintf(stderr,
             "FFB TYRE EVENT: class=%s speed_mps=%.3f wheel_slip_max=%.3f "
             "overspeed_wheels=%zu underspeed_wheels=%zu speed_rate_mps2=%.3f "
