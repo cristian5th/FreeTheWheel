@@ -105,6 +105,18 @@ static double collisionPulsePolarity = 1.0;
 static bool collisionAboveThreshold = false;
 static bool collisionLastTriggerValid = false;
 static std::chrono::steady_clock::time_point collisionLastTrigger{};
+static bool tyreSlipFFBEnabled = true;
+static double tyreSlipEnvelope = 0.0;
+static double tyreSlipPhase = 0.0;
+static double tyreSlipFrequency = 26.0;
+static unsigned tractionSlipStreak = 0;
+static unsigned brakingLockStreak = 0;
+static bool tyreSlipLastTriggerValid = false;
+static std::chrono::steady_clock::time_point tyreSlipLastTrigger{};
+static bool tyreSpeedPreviousValid = false;
+static double tyrePreviousSpeed = 0.0;
+static uint64_t tyrePreviousTimeMs = 0;
+static bool tyrePreviousStraight = false;
 static double surfaceTextureTarget = 0.0;
 static double surfaceTextureFrequency = 28.0;
 static bool surfaceRumbleStripe = false;
@@ -181,6 +193,21 @@ static IOReturn sendStopLocked()
     return result != kIOReturnSuccess ? result : closeResult;
 }
 
+static void resetTyreSlipEffectLocked()
+{
+    tyreSlipEnvelope = 0.0;
+    tyreSlipPhase = 0.0;
+    tyreSlipFrequency = 26.0;
+    tractionSlipStreak = 0;
+    brakingLockStreak = 0;
+    tyreSlipLastTriggerValid = false;
+    tyreSlipLastTrigger = std::chrono::steady_clock::time_point{};
+    tyreSpeedPreviousValid = false;
+    tyrePreviousSpeed = 0.0;
+    tyrePreviousTimeMs = 0;
+    tyrePreviousStraight = false;
+}
+
 static void resetTelemetryFilterLocked()
 {
     filteredForce = 0.0;
@@ -191,6 +218,7 @@ static void resetTelemetryFilterLocked()
     surfaceTextureOutput = 0.0;
     surfaceTexturePhase = 0.0;
     surfaceRumbleStripe = false;
+    resetTyreSlipEffectLocked();
     resetMotionDiagnostic();
     resetSuspensionEffectLocked();
     resetCollisionEffectLocked();
@@ -233,11 +261,6 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     static IOReturn diagnosticLastResult = kIOReturnSuccess;
     static unsigned understeerCandidateSamples = 0;
     static bool understeerDetected = false;
-    static bool tyreSpeedPreviousValid = false;
-    static double tyrePreviousSpeed = 0.0;
-    static uint64_t tyrePreviousTimeMs = 0;
-    static bool tyrePreviousStraight = false;
-
     pthread_mutex_lock(&ffbMutex);
     if ((!telemetryFFBEnabled && !telemetryDiagnosticOnly) || !sample.driving) {
         if (telemetryOutputActive &&
@@ -415,6 +438,97 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     const double springTarget = std::clamp(
         -speedGain * (springComponent + dampingComponent),
         -kMaxAutoGain, kMaxAutoGain);
+
+    // Longitudinal wheel-slip classifier runs in normal mode as well as in
+    // diagnostic-only mode. Keep the reviewed straight-line gates and
+    // require two consecutive candidates before generating a tactile cue.
+    constexpr double kWheelSpeedPerMps = 0.3147;
+    constexpr double kSlipThreshold = 0.12;
+    constexpr double kExtremeSlipThreshold = 0.22;
+    double maxWheelSlip = 0.0;
+    size_t overspeedWheels = 0;
+    size_t underspeedWheels = 0;
+    size_t validSlipWheels = 0;
+    double maxOverspeedSlip = 0.0;
+    double maxUnderspeedSlip = 0.0;
+    const double absSpeed = speed;
+    for (const auto &wheel : sample.wheels) {
+        if (!wheel.onGround || std::fabs(wheel.angularVelocity) < 0.05 ||
+            absSpeed < 4.0 || std::fabs(sample.steering) > 0.06) continue;
+        const double expectedWheelRps = kWheelSpeedPerMps * absSpeed;
+        const double slip = std::fabs(wheel.angularVelocity) /
+            expectedWheelRps - 1.0;
+        ++validSlipWheels;
+        maxWheelSlip = std::max(maxWheelSlip, std::fabs(slip));
+        if (slip >= kSlipThreshold) ++overspeedWheels;
+        if (slip <= -kSlipThreshold) ++underspeedWheels;
+        maxOverspeedSlip = std::max(maxOverspeedSlip, slip);
+        maxUnderspeedSlip = std::max(maxUnderspeedSlip, -slip);
+    }
+    double longitudinalSpeedRate = 0.0;
+    bool longitudinalRateValid = false;
+    const bool currentStraight = std::fabs(sample.steering) <= 0.06;
+    if (tyreSpeedPreviousValid && tyrePreviousStraight && currentStraight &&
+        sample.senderMonotonicMs > tyrePreviousTimeMs) {
+        const uint64_t deltaMs = sample.senderMonotonicMs - tyrePreviousTimeMs;
+        if (deltaMs >= 30 && deltaMs <= 250) {
+            longitudinalSpeedRate =
+                (absSpeed - tyrePreviousSpeed) * 1000.0 /
+                static_cast<double>(deltaMs);
+            longitudinalRateValid = true;
+        }
+    }
+    tyreSpeedPreviousValid = true;
+    tyrePreviousSpeed = absSpeed;
+    tyrePreviousTimeMs = sample.senderMonotonicMs;
+    tyrePreviousStraight = currentStraight;
+
+    const bool tractionSlipCandidate = validSlipWheels >= 2 &&
+        (overspeedWheels >= 2 || maxOverspeedSlip >= kExtremeSlipThreshold) &&
+        longitudinalRateValid && longitudinalSpeedRate > 0.40;
+    const bool brakingLockCandidate = validSlipWheels >= 2 &&
+        (underspeedWheels >= 2 || maxUnderspeedSlip >= kExtremeSlipThreshold) &&
+        longitudinalRateValid && longitudinalSpeedRate < -0.40;
+    const char *slipClass = tractionSlipCandidate ? "traction_spin" :
+        (brakingLockCandidate ? "braking_lock" : "none");
+
+    if (tractionSlipCandidate) {
+        ++tractionSlipStreak;
+        brakingLockStreak = 0;
+    } else if (brakingLockCandidate) {
+        ++brakingLockStreak;
+        tractionSlipStreak = 0;
+    } else {
+        tractionSlipStreak = 0;
+        brakingLockStreak = 0;
+    }
+
+    constexpr double kTyreSlipCooldownSeconds = 0.32;
+    const bool tyreSlipCooldownElapsed = !tyreSlipLastTriggerValid ||
+        std::chrono::duration<double>(now - tyreSlipLastTrigger).count() >=
+            kTyreSlipCooldownSeconds;
+    if (tyreSlipFFBEnabled && !telemetryDiagnosticOnly &&
+        tyreSlipCooldownElapsed &&
+        (tractionSlipStreak == 2 || brakingLockStreak == 2)) {
+        const bool traction = tractionSlipStreak == 2;
+        tyreSlipEnvelope = traction ? 0.075 : 0.090;
+        tyreSlipFrequency = traction ? 28.0 : 21.0;
+        tyreSlipPhase = 0.0;
+        tyreSlipLastTrigger = now;
+        tyreSlipLastTriggerValid = true;
+        std::fprintf(stderr,
+            "FFB TYRE EVENT: class=%s speed_mps=%.3f wheel_slip_max=%.3f "
+            "overspeed_wheels=%zu underspeed_wheels=%zu speed_rate_mps2=%.3f "
+            "pulse=%.3f frequency_hz=%.1f\n",
+            slipClass, absSpeed, maxWheelSlip, overspeedWheels,
+            underspeedWheels, longitudinalSpeedRate, tyreSlipEnvelope,
+            tyreSlipFrequency);
+    }
+    if (!tyreSlipFFBEnabled) {
+        tyreSlipEnvelope = 0.0;
+        tractionSlipStreak = 0;
+        brakingLockStreak = 0;
+    }
 
     // Select the strongest grounded, known surface across active wheel slots.
     // Classification uses the current session's resolved IDs, never numeric indices.
@@ -666,7 +780,6 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         // Estimate cornering response against the empirical asphalt baseline.
         // Wheel steering is a validity check; axle order is not assumed.
         constexpr double kTwoPi = 6.28318530717958647692;
-        const double absSpeed = std::fabs(sample.speedMps);
         double frontSteerMagnitudes[2] = {};
         size_t groundedSteeringWheels = 0;
         for (const auto &wheel : sample.wheels) {
@@ -722,58 +835,6 @@ static void applyTelemetryForce(const TelemetrySample &sample)
             understeerCandidateSamples = 0;
             understeerDetected = false;
         }
-
-        // Straight-asphalt calibration: 0.3147 wheel rotations/s per m/s.
-        // Require multiple corroborating wheels (or a large outlier) and
-        // acceleration/deceleration evidence before naming the slip direction.
-        constexpr double kWheelSpeedPerMps = 0.3147;
-        constexpr double kSlipThreshold = 0.12;
-        constexpr double kExtremeSlipThreshold = 0.22;
-        double maxWheelSlip = 0.0;
-        size_t overspeedWheels = 0;
-        size_t underspeedWheels = 0;
-        size_t validSlipWheels = 0;
-        double maxOverspeedSlip = 0.0;
-        double maxUnderspeedSlip = 0.0;
-        for (const auto &wheel : sample.wheels) {
-            if (!wheel.onGround || std::fabs(wheel.angularVelocity) < 0.05 ||
-                absSpeed < 4.0 || std::fabs(sample.steering) > 0.06) continue;
-            const double expectedWheelRps = kWheelSpeedPerMps * absSpeed;
-            const double slip = std::fabs(wheel.angularVelocity) /
-                expectedWheelRps - 1.0;
-            ++validSlipWheels;
-            maxWheelSlip = std::max(maxWheelSlip, std::fabs(slip));
-            if (slip >= kSlipThreshold) ++overspeedWheels;
-            if (slip <= -kSlipThreshold) ++underspeedWheels;
-            maxOverspeedSlip = std::max(maxOverspeedSlip, slip);
-            maxUnderspeedSlip = std::max(maxUnderspeedSlip, -slip);
-        }
-        double longitudinalSpeedRate = 0.0;
-        bool longitudinalRateValid = false;
-        const bool currentStraight = std::fabs(sample.steering) <= 0.06;
-        if (tyreSpeedPreviousValid && tyrePreviousStraight && currentStraight &&
-            sample.senderMonotonicMs > tyrePreviousTimeMs) {
-            const uint64_t deltaMs = sample.senderMonotonicMs - tyrePreviousTimeMs;
-            if (deltaMs >= 30 && deltaMs <= 250) {
-                longitudinalSpeedRate =
-                    (absSpeed - tyrePreviousSpeed) * 1000.0 /
-                    static_cast<double>(deltaMs);
-                longitudinalRateValid = true;
-            }
-        }
-        tyreSpeedPreviousValid = true;
-        tyrePreviousSpeed = absSpeed;
-        tyrePreviousTimeMs = sample.senderMonotonicMs;
-        tyrePreviousStraight = currentStraight;
-
-        const bool tractionSlipCandidate = validSlipWheels >= 2 &&
-            (overspeedWheels >= 2 || maxOverspeedSlip >= kExtremeSlipThreshold) &&
-            longitudinalRateValid && longitudinalSpeedRate > 0.40;
-        const bool brakingLockCandidate = validSlipWheels >= 2 &&
-            (underspeedWheels >= 2 || maxUnderspeedSlip >= kExtremeSlipThreshold) &&
-            longitudinalRateValid && longitudinalSpeedRate < -0.40;
-        const char *slipClass = tractionSlipCandidate ? "traction_spin" :
-            (brakingLockCandidate ? "braking_lock" : "none");
 
         fprintf(stderr,
                 "FFB TYRE DETECTOR: seq=%u speed_mps=%.3f "
@@ -833,6 +894,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 "spring_component=%.4f damping_component=%.4f "
                 "spring_target_norm=%.4f suspension_enabled=%d suspension_wheels=%zu "
                 "collision_enabled=%d collision_pulse_norm=%.4f collision_accel_norm_mps2=%.3f "
+                "tyre_slip_enabled=%d tyre_slip_pulse_norm=%.4f tyre_slip_hz=%.1f "
                 "surface_enabled=%d surface_target_norm=%.4f surface_hz=%.1f surface_rumble=%d "
                 "suspension_peak_rate_mps=%.3f suspension_rate_threshold_mps=%.3f "
                 "suspension_corroborating_wheels=%zu suspension_contact=%d "
@@ -872,6 +934,8 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 suspensionWheelCount,
                 collisionFFBEnabled ? 1 : 0, collisionPulse,
                 linearAccelerationNorm,
+                tyreSlipFFBEnabled ? 1 : 0, tyreSlipEnvelope,
+                tyreSlipFrequency,
                 surfaceFFBEnabled ? 1 : 0, surfaceTextureTarget,
                 surfaceTextureFrequency, surfaceRumbleStripe ? 1 : 0,
                 suspensionPeakRate,
@@ -938,6 +1002,8 @@ static void *telemetryOutputMain(void *)
             }
             surfaceTextureEnvelope = 0.0;
             surfaceTextureOutput = 0.0;
+            tyreSlipEnvelope = 0.0;
+            tyreSlipPhase = 0.0;
             pthread_mutex_unlock(&ffbMutex);
             continue;
         }
@@ -966,13 +1032,33 @@ static void *telemetryOutputMain(void *)
         }
         surfaceTextureOutput = texture;
 
+        // Synthesize the tactile carrier at 100 Hz, independently of the
+        // slower game telemetry cadence. The envelope is retriggered only
+        // after two consecutive classifier candidates and decays between them.
+        double tyreSlipOutput = 0.0;
+        if (tyreSlipFFBEnabled && tyreSlipEnvelope > 0.001) {
+            constexpr double kTwoPi = 6.28318530717958647692;
+            tyreSlipEnvelope *= std::exp(-dt / 0.22);
+            tyreSlipPhase += kTwoPi * tyreSlipFrequency * dt;
+            if (tyreSlipPhase >= kTwoPi)
+                tyreSlipPhase = std::fmod(tyreSlipPhase, kTwoPi);
+            tyreSlipOutput = tyreSlipEnvelope * std::sin(tyreSlipPhase);
+            if (tyreSlipEnvelope < 0.001) {
+                tyreSlipEnvelope = 0.0;
+                tyreSlipPhase = 0.0;
+            }
+        } else {
+            tyreSlipEnvelope = 0.0;
+            tyreSlipPhase = 0.0;
+        }
+
         constexpr double kMaxAutoGain = 0.70;
         collisionPulse *= std::exp(-dt / 0.20);
         if (std::fabs(collisionPulse) < 0.001) collisionPulse = 0.0;
         const double target = std::clamp(
             filteredForce + (suspensionFFBEnabled ? suspensionPulse : 0.0) +
                 (collisionFFBEnabled ? collisionPulse : 0.0) +
-                surfaceTextureOutput,
+                surfaceTextureOutput + tyreSlipOutput,
             -kMaxAutoGain, kMaxAutoGain);
         const int force = std::clamp(
             static_cast<int>(std::lround(target * kMaxAutoForce)),
@@ -1522,13 +1608,13 @@ static bool handleLegacyCommand(int fd, const char *request)
     if (strcmp(request, "PING") == 0) {
         replyLine(fd, "PONG protocol=1\n");
     } else if (strcmp(request, "STATUS") == 0) {
-        char status[384];
+        char status[512];
         pthread_mutex_lock(&ffbMutex);
         const bool deviceAvailable = IsNativeDFGTAvailable();
         const bool deviceOpen = IsNativeDFGTDeviceOpen();
         const bool active = ffbActive;
         snprintf(status, sizeof(status),
-                 "STATUS device=DFGT pid=C29A manager_open=%s manager_result=%08x device_ref=%s device_open=%s ffb=%s limit=%d auto_ffb=%s suspension_ffb=%s surface_ffb=%s collision_ffb=%s\n",
+                 "STATUS device=DFGT pid=C29A manager_open=%s manager_result=%08x device_ref=%s device_open=%s ffb=%s limit=%d auto_ffb=%s suspension_ffb=%s surface_ffb=%s collision_ffb=%s tyre_slip_ffb=%s\n",
                  IsHIDManagerOpen() ? "yes" : "no",
                  static_cast<unsigned int>(HIDManagerOpenResult()),
                  deviceAvailable ? "retained" : "unavailable",
@@ -1537,7 +1623,8 @@ static bool handleLegacyCommand(int fd, const char *request)
                  telemetryDiagnosticOnly ? "diagnostic" : (telemetryFFBEnabled ? "enabled" : "disabled"),
                  suspensionFFBEnabled ? "enabled" : "disabled",
                  surfaceFFBEnabled ? "enabled" : "disabled",
-                 collisionFFBEnabled ? "enabled" : "disabled");
+                 collisionFFBEnabled ? "enabled" : "disabled",
+                 tyreSlipFFBEnabled ? "enabled" : "disabled");
         pthread_mutex_unlock(&ffbMutex);
 
         pthread_mutex_lock(&telemetryMutex);
@@ -1548,7 +1635,7 @@ static bool handleLegacyCommand(int fd, const char *request)
         char *marker = strstr(status, "\n");
         if (marker) {
             *marker = '\0';
-            char extended[448];
+            char extended[576];
             snprintf(extended, sizeof(extended),
                      "%s telemetry=%s sample=%s\n",
                      status, connected ? "connected" : "disconnected",
@@ -1643,6 +1730,16 @@ static bool handleLegacyCommand(int fd, const char *request)
         replyLine(fd, enable
             ? "COLLISION_FFB enabled=yes\n"
             : "COLLISION_FFB enabled=no\n");
+    } else if (strcmp(request, "TYRE_SLIP_FFB ON") == 0 ||
+               strcmp(request, "TYRE_SLIP_FFB OFF") == 0) {
+        const bool enable = strcmp(request, "TYRE_SLIP_FFB ON") == 0;
+        pthread_mutex_lock(&ffbMutex);
+        tyreSlipFFBEnabled = enable;
+        resetTyreSlipEffectLocked();
+        pthread_mutex_unlock(&ffbMutex);
+        replyLine(fd, enable
+            ? "TYRE_SLIP_FFB enabled=yes\n"
+            : "TYRE_SLIP_FFB enabled=no\n");
     } else if (strcmp(request, "AUTO_FFB ON") == 0 ||
                strcmp(request, "AUTO_FFB OFF") == 0) {
         const bool enable = strcmp(request, "AUTO_FFB ON") == 0;
@@ -1825,6 +1922,8 @@ static void *clientMain(void *argument)
                 strcmp(line, "SURFACE_FFB OFF") == 0 ||
                 strcmp(line, "COLLISION_FFB ON") == 0 ||
                 strcmp(line, "COLLISION_FFB OFF") == 0 ||
+                strcmp(line, "TYRE_SLIP_FFB ON") == 0 ||
+                strcmp(line, "TYRE_SLIP_FFB OFF") == 0 ||
                 strcmp(line, "SHARED_PROBE") == 0 ||
                 strcmp(line, "PROBE") == 0 ||
                 strcmp(line, "STOP") == 0 ||
