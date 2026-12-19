@@ -442,9 +442,9 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     // Classify collisions primarily from linear acceleration. Require an
     // independent motion/suspension cue to reject isolated telemetry spikes.
     // Jerk is intentionally excluded because its sample-to-sample noise is high.
-    constexpr double kCollisionAccelerationThreshold = 9.5; // m/s^2
-    constexpr double kCollisionAccelerationRelease = 5.5;   // m/s^2
-    constexpr double kCollisionVelocityRateThreshold = 8.0; // m/s^2
+    constexpr double kCollisionAccelerationThreshold = 4.5; // m/s^2
+    constexpr double kCollisionAccelerationRelease = 3.0;   // m/s^2
+    constexpr double kCollisionVelocityRateThreshold = 4.0; // m/s^2
     constexpr double kCollisionCooldownSeconds = 0.45;
     constexpr double kMaxCollisionPulse = 0.42;
     const double linearAccelerationNorm = std::sqrt(
@@ -550,7 +550,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
              localVelocityRateNorm >= kCollisionVelocityRateThreshold) ||
             suspensionContactImpact ||
             (suspensionCorroboratingWheels >= 2 &&
-             suspensionPeakRate >= 0.30);
+             suspensionPeakRate >= 0.22);
         const bool cooldownElapsed = !collisionLastTriggerValid ||
             std::chrono::duration<double>(now - collisionLastTrigger).count() >=
                 kCollisionCooldownSeconds;
