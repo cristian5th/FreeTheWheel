@@ -231,6 +231,11 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     static uint64_t diagnosticZeroSamples = 0;
     static uint64_t diagnosticSuspensionEvents = 0;
     static IOReturn diagnosticLastResult = kIOReturnSuccess;
+    static unsigned understeerCandidateSamples = 0;
+    static bool understeerDetected = false;
+    static bool tyreSpeedPreviousValid = false;
+    static double tyrePreviousSpeed = 0.0;
+    static uint64_t tyrePreviousTimeMs = 0;
 
     pthread_mutex_lock(&ffbMutex);
     if ((!telemetryFFBEnabled && !telemetryDiagnosticOnly) || !sample.driving) {
@@ -659,10 +664,128 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 suspensionCorroboratingWheels,
                 suspensionContactImpact ? 1 : 0);
 
-        // Per-sample raw wheel/vehicle kinematics for tyre-slip and
-        // understeer analysis. Diagnostic-only mode never writes HID force.
-        // Keep wheel slots indexed and raw: do not infer axle order or tyre
-        // radius, and do not classify slip from these values yet.
+        // Estimate cornering response against the empirical asphalt baseline.
+        // Wheel steering is a validity check; axle order is not assumed.
+        constexpr double kTwoPi = 6.28318530717958647692;
+        const double absSpeed = std::fabs(sample.speedMps);
+        double frontSteerMagnitudes[2] = {};
+        size_t groundedSteeringWheels = 0;
+        for (const auto &wheel : sample.wheels) {
+            if (!wheel.onGround) continue;
+            const double value = std::fabs(wheel.steering);
+            if (value > 0.0005) {
+                ++groundedSteeringWheels;
+                if (value > frontSteerMagnitudes[0]) {
+                    frontSteerMagnitudes[1] = frontSteerMagnitudes[0];
+                    frontSteerMagnitudes[0] = value;
+                } else if (value > frontSteerMagnitudes[1]) {
+                    frontSteerMagnitudes[1] = value;
+                }
+            }
+        }
+        const double measuredWheelSteerRad =
+            0.5 * (frontSteerMagnitudes[0] + frontSteerMagnitudes[1]) * kTwoPi;
+
+        // Median asphalt response proxy measured in the two calibration drives.
+        // This is a relative response indicator, not measured tyre force.
+        const double referenceSpeed[] = {3.0, 7.5, 12.5, 17.5, 22.5};
+        const double referenceResponse[] = {0.1810, 0.1654, 0.1577, 0.1470, 0.1368};
+        double expectedResponse = referenceResponse[0];
+        if (absSpeed >= referenceSpeed[4]) {
+            expectedResponse = referenceResponse[4];
+        } else if (absSpeed > referenceSpeed[0]) {
+            for (size_t i = 1; i < 5; ++i) {
+                if (absSpeed <= referenceSpeed[i]) {
+                    const double fraction =
+                        (absSpeed - referenceSpeed[i - 1]) /
+                        (referenceSpeed[i] - referenceSpeed[i - 1]);
+                    expectedResponse = referenceResponse[i - 1] +
+                        fraction * (referenceResponse[i] - referenceResponse[i - 1]);
+                    break;
+                }
+            }
+        }
+        const double measuredResponse =
+            absSpeed > 3.0 && std::fabs(sample.steering) > 0.04
+                ? std::fabs(diagnosticLocalYawRateRadS) /
+                    (absSpeed * std::fabs(sample.steering))
+                : 0.0;
+        const bool corneringSignalValid =
+            absSpeed > 3.0 && std::fabs(sample.steering) > 0.06 &&
+            measuredWheelSteerRad > 0.002 && groundedSteeringWheels >= 2 &&
+            diagnosticDeltaMs >= 30.0 && diagnosticDeltaMs <= 150.0;
+        const double understeerRatio = corneringSignalValid
+            ? measuredResponse / std::max(expectedResponse, 0.001) : 0.0;
+        if (corneringSignalValid && understeerRatio < 0.65) {
+            ++understeerCandidateSamples;
+            if (understeerCandidateSamples >= 3) understeerDetected = true;
+        } else if (!corneringSignalValid || understeerRatio > 0.78) {
+            understeerCandidateSamples = 0;
+            understeerDetected = false;
+        }
+
+        // Straight-asphalt calibration: 0.3147 wheel rotations/s per m/s.
+        // Require multiple corroborating wheels (or a large outlier) and
+        // acceleration/deceleration evidence before naming the slip direction.
+        constexpr double kWheelSpeedPerMps = 0.3147;
+        constexpr double kSlipThreshold = 0.12;
+        constexpr double kExtremeSlipThreshold = 0.22;
+        double maxWheelSlip = 0.0;
+        size_t overspeedWheels = 0;
+        size_t underspeedWheels = 0;
+        size_t validSlipWheels = 0;
+        for (const auto &wheel : sample.wheels) {
+            if (!wheel.onGround || std::fabs(wheel.angularVelocity) < 0.05 ||
+                absSpeed < 4.0) continue;
+            const double expectedWheelRps = kWheelSpeedPerMps * absSpeed;
+            const double slip = std::fabs(wheel.angularVelocity) /
+                expectedWheelRps - 1.0;
+            ++validSlipWheels;
+            maxWheelSlip = std::max(maxWheelSlip, std::fabs(slip));
+            if (slip >= kSlipThreshold) ++overspeedWheels;
+            if (slip <= -kSlipThreshold) ++underspeedWheels;
+        }
+        double longitudinalSpeedRate = 0.0;
+        bool longitudinalRateValid = false;
+        if (tyreSpeedPreviousValid &&
+            sample.senderMonotonicMs > tyrePreviousTimeMs) {
+            const uint64_t deltaMs = sample.senderMonotonicMs - tyrePreviousTimeMs;
+            if (deltaMs >= 30 && deltaMs <= 250) {
+                longitudinalSpeedRate =
+                    (absSpeed - tyrePreviousSpeed) * 1000.0 /
+                    static_cast<double>(deltaMs);
+                longitudinalRateValid = true;
+            }
+        }
+        tyreSpeedPreviousValid = true;
+        tyrePreviousSpeed = absSpeed;
+        tyrePreviousTimeMs = sample.senderMonotonicMs;
+
+        const bool tractionSlipCandidate = validSlipWheels >= 2 &&
+            (overspeedWheels >= 2 || maxWheelSlip >= kExtremeSlipThreshold) &&
+            longitudinalRateValid && longitudinalSpeedRate > 0.40;
+        const bool brakingLockCandidate = validSlipWheels >= 2 &&
+            (underspeedWheels >= 2 || maxWheelSlip >= kExtremeSlipThreshold) &&
+            longitudinalRateValid && longitudinalSpeedRate < -0.40;
+        const char *slipClass = tractionSlipCandidate ? "traction_spin" :
+            (brakingLockCandidate ? "braking_lock" : "none");
+
+        fprintf(stderr,
+                "FFB TYRE DETECTOR: seq=%u speed_mps=%.3f "
+                "corner_valid=%d wheel_steer_rad=%.5f yaw_response=%.5f "
+                "yaw_reference=%.5f understeer_ratio=%.3f "
+                "understeer=%d understeer_streak=%u "
+                "slip_class=%s wheel_slip_max=%.3f "
+                "overspeed_wheels=%zu underspeed_wheels=%zu "
+                "slip_wheels=%zu speed_rate_mps2=%.3f speed_rate_valid=%d\\n",
+                sample.sequence, absSpeed, corneringSignalValid ? 1 : 0,
+                measuredWheelSteerRad, measuredResponse, expectedResponse,
+                understeerRatio, understeerDetected ? 1 : 0,
+                understeerCandidateSamples, slipClass, maxWheelSlip,
+                overspeedWheels, underspeedWheels, validSlipWheels,
+                longitudinalSpeedRate, longitudinalRateValid ? 1 : 0);
+
+        // Keep the raw sample beside each estimate so the classifier can be audited.
         fprintf(stderr,
                 "FFB TYRE SAMPLE: seq=%u dt_ms=%.1f speed_mps=%.3f "
                 "steer_in=%.5f yaw_rate_rad_s=%.5f "
@@ -677,7 +800,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                     i == 0 ? "" : ";", i, wheel.onGround ? 1U : 0U,
                     wheel.steering, wheel.angularVelocity);
         }
-        fprintf(stderr, "\n");
+        fprintf(stderr, "\\n");
     }
 
     const auto diagnosticNow = std::chrono::steady_clock::now();
