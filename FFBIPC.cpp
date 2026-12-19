@@ -445,12 +445,12 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         std::clamp(0.16 + speed * 0.010, 0.16, 0.42); // m/s
     const double suspensionCorroborationThreshold =
         suspensionRateThreshold * 0.60;
-    // Classify collisions primarily from linear acceleration. Require an
-    // independent motion/suspension cue to reject isolated telemetry spikes.
-    // Jerk is intentionally excluded because its sample-to-sample noise is high.
+    // Classify collisions primarily from linear acceleration. Require
+    // independent wheel-contact or multi-wheel suspension evidence: local
+    // velocity derivatives also rise during ordinary acceleration/braking.
+    // Jerk is diagnostic only because its sample-to-sample noise is high.
     constexpr double kCollisionAccelerationThreshold = 4.5; // m/s^2
     constexpr double kCollisionAccelerationRelease = 3.0;   // m/s^2
-    constexpr double kCollisionVelocityRateThreshold = 4.0; // m/s^2
     constexpr double kCollisionCooldownSeconds = 0.45;
     constexpr double kMaxCollisionPulse = 0.42;
     const double linearAccelerationNorm = std::sqrt(
@@ -552,8 +552,6 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         if (linearAccelerationNorm < kCollisionAccelerationRelease)
             collisionAboveThreshold = false;
         const bool corroborated =
-            (diagnosticMotionValid &&
-             localVelocityRateNorm >= kCollisionVelocityRateThreshold) ||
             suspensionContactImpact ||
             (suspensionCorroboratingWheels >= 2 &&
              suspensionPeakRate >= 0.22);
