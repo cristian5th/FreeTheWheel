@@ -99,6 +99,12 @@ static double steeringPrevious = 0.0;
 // triggers a short, alternating tactile pulse.
 static bool suspensionFFBEnabled = true;
 static bool surfaceFFBEnabled = true;
+static bool collisionFFBEnabled = true;
+static double collisionPulse = 0.0;
+static double collisionPulsePolarity = 1.0;
+static bool collisionAboveThreshold = false;
+static bool collisionLastTriggerValid = false;
+static std::chrono::steady_clock::time_point collisionLastTrigger{};
 static double surfaceTextureTarget = 0.0;
 static double surfaceTextureFrequency = 28.0;
 static bool surfaceRumbleStripe = false;
@@ -129,6 +135,15 @@ static void resetSuspensionEffectLocked()
     suspensionPulsePolarity = 1.0;
     suspensionLastTriggerValid = false;
     suspensionLastTrigger = std::chrono::steady_clock::time_point{};
+}
+
+static void resetCollisionEffectLocked()
+{
+    collisionPulse = 0.0;
+    collisionPulsePolarity = 1.0;
+    collisionAboveThreshold = false;
+    collisionLastTriggerValid = false;
+    collisionLastTrigger = std::chrono::steady_clock::time_point{};
 }
 
 static void resetMotionDiagnostic()
@@ -178,6 +193,7 @@ static void resetTelemetryFilterLocked()
     surfaceRumbleStripe = false;
     resetMotionDiagnostic();
     resetSuspensionEffectLocked();
+    resetCollisionEffectLocked();
 }
 
 static double surfaceTextureAmplitude(const std::string &surface)
@@ -423,6 +439,26 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         std::clamp(0.16 + speed * 0.010, 0.16, 0.42); // m/s
     const double suspensionCorroborationThreshold =
         suspensionRateThreshold * 0.60;
+    // Classify collisions primarily from linear acceleration. Require an
+    // independent motion/suspension cue to reject isolated telemetry spikes.
+    // Jerk is intentionally excluded because its sample-to-sample noise is high.
+    constexpr double kCollisionAccelerationThreshold = 9.5; // m/s^2
+    constexpr double kCollisionAccelerationRelease = 5.5;   // m/s^2
+    constexpr double kCollisionVelocityRateThreshold = 8.0; // m/s^2
+    constexpr double kCollisionCooldownSeconds = 0.45;
+    constexpr double kMaxCollisionPulse = 0.26;
+    const double linearAccelerationNorm = std::sqrt(
+        sample.linearAcceleration[0] * sample.linearAcceleration[0] +
+        sample.linearAcceleration[1] * sample.linearAcceleration[1] +
+        sample.linearAcceleration[2] * sample.linearAcceleration[2]);
+    double localVelocityRateNorm = 0.0;
+    if (diagnosticMotionValid) {
+        localVelocityRateNorm = std::sqrt(
+            diagnosticVelocityRate[0] * diagnosticVelocityRate[0] +
+            diagnosticVelocityRate[1] * diagnosticVelocityRate[1] +
+            diagnosticVelocityRate[2] * diagnosticVelocityRate[2]);
+    }
+
     constexpr double kSuspensionPulseDecaySeconds = 0.16;
     constexpr double kSuspensionCooldownSeconds = 0.12;
     constexpr double kMaxSuspensionPulse = 0.18;
@@ -501,9 +537,42 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         }
     }
 
+    // Latch consecutive high-acceleration samples as one event, release only
+    // after the signal falls, and enforce a cooldown before another impact.
+    if (!collisionFFBEnabled) {
+        collisionPulse = 0.0;
+        collisionAboveThreshold = false;
+    } else {
+        if (linearAccelerationNorm < kCollisionAccelerationRelease)
+            collisionAboveThreshold = false;
+        const bool corroborated =
+            (diagnosticMotionValid &&
+             localVelocityRateNorm >= kCollisionVelocityRateThreshold) ||
+            suspensionContactImpact ||
+            (suspensionCorroboratingWheels >= 2 &&
+             suspensionPeakRate >= 0.30);
+        const bool cooldownElapsed = !collisionLastTriggerValid ||
+            std::chrono::duration<double>(now - collisionLastTrigger).count() >=
+                kCollisionCooldownSeconds;
+        if (!collisionAboveThreshold && cooldownElapsed && speed >= 2.0 &&
+            linearAccelerationNorm >= kCollisionAccelerationThreshold &&
+            corroborated) {
+            const double severity = std::clamp(
+                (linearAccelerationNorm - kCollisionAccelerationThreshold) / 28.0,
+                0.0, 1.0);
+            collisionPulse = collisionPulsePolarity * std::clamp(
+                0.10 + severity * 0.16, 0.10, kMaxCollisionPulse);
+            collisionPulsePolarity = -collisionPulsePolarity;
+            collisionAboveThreshold = true;
+            collisionLastTrigger = now;
+            collisionLastTriggerValid = true;
+        }
+    }
+
     // Filter the proven steering spring exactly as before. Add the separate
-    // suspension envelope after that slew limiter so short impacts are not
-    // smoothed away by the centering channel. Both still share one global cap.
+    // suspension and collision envelopes after that slew limiter so short
+    // impacts are not smoothed away by the centering channel. All effects
+    // still share one global cap.
     double springTargetLimited = springTarget;
     if (std::fabs(springTargetLimited) < 0.006)
         springTargetLimited = 0.0;
@@ -514,7 +583,9 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     const double suspensionOutput =
         suspensionFFBEnabled ? suspensionPulse : 0.0;
     double target = std::clamp(
-        filteredForce + suspensionOutput, -kMaxAutoGain, kMaxAutoGain);
+        filteredForce + suspensionOutput +
+            (collisionFFBEnabled ? collisionPulse : 0.0),
+        -kMaxAutoGain, kMaxAutoGain);
     if (std::fabs(target) < 0.006) target = 0.0;
 
     // Use the full signed DFGT force range for automatic output.
@@ -604,6 +675,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 "steer_in=%.4f steer_rate_per_s=%.4f speed_gain=%.4f "
                 "spring_component=%.4f damping_component=%.4f "
                 "spring_target_norm=%.4f suspension_enabled=%d suspension_wheels=%zu "
+                "collision_enabled=%d collision_pulse_norm=%.4f collision_accel_norm_mps2=%.3f "
                 "surface_enabled=%d surface_target_norm=%.4f surface_hz=%.1f surface_rumble=%d "
                 "suspension_peak_rate_mps=%.3f suspension_rate_threshold_mps=%.3f "
                 "suspension_corroborating_wheels=%zu suspension_contact=%d "
@@ -641,6 +713,8 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 springComponent, dampingComponent,
                 springTarget, suspensionFFBEnabled ? 1 : 0,
                 suspensionWheelCount,
+                collisionFFBEnabled ? 1 : 0, collisionPulse,
+                linearAccelerationNorm,
                 surfaceFFBEnabled ? 1 : 0, surfaceTextureTarget,
                 surfaceTextureFrequency, surfaceRumbleStripe ? 1 : 0,
                 suspensionPeakRate,
@@ -736,8 +810,11 @@ static void *telemetryOutputMain(void *)
         surfaceTextureOutput = texture;
 
         constexpr double kMaxAutoGain = 0.70;
+        collisionPulse *= std::exp(-dt / 0.095);
+        if (std::fabs(collisionPulse) < 0.001) collisionPulse = 0.0;
         const double target = std::clamp(
             filteredForce + (suspensionFFBEnabled ? suspensionPulse : 0.0) +
+                (collisionFFBEnabled ? collisionPulse : 0.0) +
                 surfaceTextureOutput,
             -kMaxAutoGain, kMaxAutoGain);
         const int force = std::clamp(
@@ -1294,7 +1371,7 @@ static bool handleLegacyCommand(int fd, const char *request)
         const bool deviceOpen = IsNativeDFGTDeviceOpen();
         const bool active = ffbActive;
         snprintf(status, sizeof(status),
-                 "STATUS device=DFGT pid=C29A manager_open=%s manager_result=%08x device_ref=%s device_open=%s ffb=%s limit=%d auto_ffb=%s suspension_ffb=%s surface_ffb=%s\n",
+                 "STATUS device=DFGT pid=C29A manager_open=%s manager_result=%08x device_ref=%s device_open=%s ffb=%s limit=%d auto_ffb=%s suspension_ffb=%s surface_ffb=%s collision_ffb=%s\n",
                  IsHIDManagerOpen() ? "yes" : "no",
                  static_cast<unsigned int>(HIDManagerOpenResult()),
                  deviceAvailable ? "retained" : "unavailable",
@@ -1302,7 +1379,8 @@ static bool handleLegacyCommand(int fd, const char *request)
                  active ? "active" : "stopped", kMaxForce,
                  telemetryDiagnosticOnly ? "diagnostic" : (telemetryFFBEnabled ? "enabled" : "disabled"),
                  suspensionFFBEnabled ? "enabled" : "disabled",
-                 surfaceFFBEnabled ? "enabled" : "disabled");
+                 surfaceFFBEnabled ? "enabled" : "disabled",
+                 collisionFFBEnabled ? "enabled" : "disabled");
         pthread_mutex_unlock(&ffbMutex);
 
         pthread_mutex_lock(&telemetryMutex);
@@ -1398,6 +1476,16 @@ static bool handleLegacyCommand(int fd, const char *request)
         replyLine(fd, enable
             ? "SUSPENSION_FFB enabled=yes\n"
             : "SUSPENSION_FFB enabled=no\n");
+    } else if (strcmp(request, "COLLISION_FFB ON") == 0 ||
+               strcmp(request, "COLLISION_FFB OFF") == 0) {
+        const bool enable = strcmp(request, "COLLISION_FFB ON") == 0;
+        pthread_mutex_lock(&ffbMutex);
+        collisionFFBEnabled = enable;
+        resetCollisionEffectLocked();
+        pthread_mutex_unlock(&ffbMutex);
+        replyLine(fd, enable
+            ? "COLLISION_FFB enabled=yes\n"
+            : "COLLISION_FFB enabled=no\n");
     } else if (strcmp(request, "AUTO_FFB ON") == 0 ||
                strcmp(request, "AUTO_FFB OFF") == 0) {
         const bool enable = strcmp(request, "AUTO_FFB ON") == 0;
@@ -1578,6 +1666,8 @@ static void *clientMain(void *argument)
                 strcmp(line, "SUSPENSION_FFB OFF") == 0 ||
                 strcmp(line, "SURFACE_FFB ON") == 0 ||
                 strcmp(line, "SURFACE_FFB OFF") == 0 ||
+                strcmp(line, "COLLISION_FFB ON") == 0 ||
+                strcmp(line, "COLLISION_FFB OFF") == 0 ||
                 strcmp(line, "SHARED_PROBE") == 0 ||
                 strcmp(line, "PROBE") == 0 ||
                 strcmp(line, "STOP") == 0 ||
