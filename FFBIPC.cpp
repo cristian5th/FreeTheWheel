@@ -677,7 +677,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                     i == 0 ? "" : ";", i, wheel.onGround ? 1U : 0U,
                     wheel.steering, wheel.angularVelocity);
         }
-        fprintf(stderr, "\\n");
+        fprintf(stderr, "\n");
     }
 
     const auto diagnosticNow = std::chrono::steady_clock::now();
