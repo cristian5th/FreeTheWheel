@@ -236,6 +236,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     static bool tyreSpeedPreviousValid = false;
     static double tyrePreviousSpeed = 0.0;
     static uint64_t tyrePreviousTimeMs = 0;
+    static bool tyrePreviousStraight = false;
 
     pthread_mutex_lock(&ffbMutex);
     if ((!telemetryFFBEnabled && !telemetryDiagnosticOnly) || !sample.driving) {
@@ -734,6 +735,8 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         size_t overspeedWheels = 0;
         size_t underspeedWheels = 0;
         size_t validSlipWheels = 0;
+        double maxOverspeedSlip = 0.0;
+        double maxUnderspeedSlip = 0.0;
         for (const auto &wheel : sample.wheels) {
             if (!wheel.onGround || std::fabs(wheel.angularVelocity) < 0.05 ||
                 absSpeed < 4.0 || std::fabs(sample.steering) > 0.06) continue;
@@ -744,10 +747,13 @@ static void applyTelemetryForce(const TelemetrySample &sample)
             maxWheelSlip = std::max(maxWheelSlip, std::fabs(slip));
             if (slip >= kSlipThreshold) ++overspeedWheels;
             if (slip <= -kSlipThreshold) ++underspeedWheels;
+            maxOverspeedSlip = std::max(maxOverspeedSlip, slip);
+            maxUnderspeedSlip = std::max(maxUnderspeedSlip, -slip);
         }
         double longitudinalSpeedRate = 0.0;
         bool longitudinalRateValid = false;
-        if (tyreSpeedPreviousValid &&
+        const bool currentStraight = std::fabs(sample.steering) <= 0.06;
+        if (tyreSpeedPreviousValid && tyrePreviousStraight && currentStraight &&
             sample.senderMonotonicMs > tyrePreviousTimeMs) {
             const uint64_t deltaMs = sample.senderMonotonicMs - tyrePreviousTimeMs;
             if (deltaMs >= 30 && deltaMs <= 250) {
@@ -760,12 +766,13 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         tyreSpeedPreviousValid = true;
         tyrePreviousSpeed = absSpeed;
         tyrePreviousTimeMs = sample.senderMonotonicMs;
+        tyrePreviousStraight = currentStraight;
 
         const bool tractionSlipCandidate = validSlipWheels >= 2 &&
-            (overspeedWheels >= 2 || maxWheelSlip >= kExtremeSlipThreshold) &&
+            (overspeedWheels >= 2 || maxOverspeedSlip >= kExtremeSlipThreshold) &&
             longitudinalRateValid && longitudinalSpeedRate > 0.40;
         const bool brakingLockCandidate = validSlipWheels >= 2 &&
-            (underspeedWheels >= 2 || maxWheelSlip >= kExtremeSlipThreshold) &&
+            (underspeedWheels >= 2 || maxUnderspeedSlip >= kExtremeSlipThreshold) &&
             longitudinalRateValid && longitudinalSpeedRate < -0.40;
         const char *slipClass = tractionSlipCandidate ? "traction_spin" :
             (brakingLockCandidate ? "braking_lock" : "none");
