@@ -554,7 +554,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         const bool cooldownElapsed = !collisionLastTriggerValid ||
             std::chrono::duration<double>(now - collisionLastTrigger).count() >=
                 kCollisionCooldownSeconds;
-        if (!collisionAboveThreshold && cooldownElapsed && speed >= 2.0 &&
+        if (!collisionAboveThreshold && cooldownElapsed &&
             linearAccelerationNorm >= kCollisionAccelerationThreshold &&
             corroborated) {
             const double severity = std::clamp(
