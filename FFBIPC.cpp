@@ -446,7 +446,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     constexpr double kCollisionAccelerationRelease = 5.5;   // m/s^2
     constexpr double kCollisionVelocityRateThreshold = 8.0; // m/s^2
     constexpr double kCollisionCooldownSeconds = 0.45;
-    constexpr double kMaxCollisionPulse = 0.26;
+    constexpr double kMaxCollisionPulse = 0.42;
     const double linearAccelerationNorm = std::sqrt(
         sample.linearAcceleration[0] * sample.linearAcceleration[0] +
         sample.linearAcceleration[1] * sample.linearAcceleration[1] +
@@ -558,14 +558,23 @@ static void applyTelemetryForce(const TelemetrySample &sample)
             linearAccelerationNorm >= kCollisionAccelerationThreshold &&
             corroborated) {
             const double severity = std::clamp(
-                (linearAccelerationNorm - kCollisionAccelerationThreshold) / 28.0,
+                (linearAccelerationNorm - kCollisionAccelerationThreshold) / 20.0,
                 0.0, 1.0);
+            // Give confirmed impacts a clearly perceptible transient on the
+            // DFGT. This envelope is added after the steering slew limiter.
             collisionPulse = collisionPulsePolarity * std::clamp(
-                0.10 + severity * 0.16, 0.10, kMaxCollisionPulse);
+                0.22 + severity * 0.20, 0.22, kMaxCollisionPulse);
             collisionPulsePolarity = -collisionPulsePolarity;
             collisionAboveThreshold = true;
             collisionLastTrigger = now;
             collisionLastTriggerValid = true;
+            std::fprintf(stderr,
+                "FFB COLLISION EVENT: accel=%.3f m/s^2 velocity_rate=%.3f m/s^2 "
+                "suspension_peak=%.3f m/s corroborating_wheels=%zu contact=%d "
+                "pulse=%.3f severity=%.3f\\n",
+                linearAccelerationNorm, localVelocityRateNorm,
+                suspensionPeakRate, suspensionCorroboratingWheels,
+                suspensionContactImpact ? 1 : 0, collisionPulse, severity);
         }
     }
 
@@ -810,7 +819,7 @@ static void *telemetryOutputMain(void *)
         surfaceTextureOutput = texture;
 
         constexpr double kMaxAutoGain = 0.70;
-        collisionPulse *= std::exp(-dt / 0.095);
+        collisionPulse *= std::exp(-dt / 0.20);
         if (std::fabs(collisionPulse) < 0.001) collisionPulse = 0.0;
         const double target = std::clamp(
             filteredForce + (suspensionFFBEnabled ? suspensionPulse : 0.0) +
