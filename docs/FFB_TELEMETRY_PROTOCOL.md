@@ -116,7 +116,7 @@ Unmapped and uncharacterized IDs produce no texture. Texture is active only abov
 
 ## Validated collision-impact channel
 
-The collision effect is an independent transient mixed with the steering spring, suspension and surface layers. Linear-acceleration magnitude from SCS is the primary trigger. To reject isolated telemetry spikes, a candidate impact must also have at least one independent cue: a large finite-difference local velocity rate, a sampled wheel-ground transition, or simultaneous suspension movement on at least two wheel slots. Jerk is logged for analysis but is not used as a trigger because finite differences amplify sample noise.
+The collision effect is an independent transient mixed with the steering spring, suspension and surface layers. Linear-acceleration magnitude from SCS is the primary trigger. To reject isolated telemetry spikes and avoid confusing normal acceleration/braking with impacts, a candidate must also have independent wheel evidence: a sampled wheel-ground transition or simultaneous suspension movement on at least two wheel slots. A finite-difference local velocity rate is not accepted as corroboration because it rises during ordinary acceleration and braking. Jerk is logged for analysis but is not used as a trigger because finite differences amplify sample noise.
 
 Current trigger and output parameters:
 
