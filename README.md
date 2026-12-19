@@ -111,6 +111,16 @@ The collision channel is independent of the steering spring and suspension trans
 - It is enabled by default and can be controlled independently with `COLLISION_FFB OFF` or `COLLISION_FFB ON`; `STATUS` reports `collision_ffb=enabled|disabled`. Each accepted trigger emits an `FFB COLLISION EVENT` record with acceleration, velocity-rate, suspension/contact corroboration and pulse strength.
 
 Physical ETS2 testing confirmed a perceptible impact through the DFGT when colliding with both stationary objects and moving vehicles. This validates the effect for those tested scenarios; it does not establish that every high-acceleration event (for example emergency braking or every curb/jump condition) is classified perfectly, nor does it validate ATS. The `--telemetry-diagnostic` mode continues to suppress every HID force write.
+
+### Longitudinal tyre-slip feedback (initial ETS2 validation)
+
+The longitudinal detector now runs during normal gameplay, not only in passive diagnostic mode. It retains the reviewed straight-line classifier: at least two grounded wheel channels, wheel-speed deviation of at least 12% (or a 22% extreme outlier), steering input within ±0.06, vehicle speed above 4 m/s, and corroborating longitudinal acceleration/deceleration above ±0.40 m/s². The wheel-speed reference remains the empirical straight-asphalt calibration of 0.3147 rotations/s per m/s.
+
+A force event requires two consecutive candidate telemetry samples. Wheelspin produces a 28 Hz tactile pulse with a 0.075 normalized envelope; braking lock produces a 21 Hz pulse with a 0.090 envelope. Each pulse decays with a 220 ms time constant, and a 320 ms cooldown limits retriggering. The 100 Hz output worker synthesizes the carrier independently of the slower SCS telemetry cadence. The effect is mixed after the steering spring with suspension, collision and surface effects under the shared ±0.70 global force cap.
+
+The effect is enabled by default and can be isolated with `TYRE_SLIP_FFB OFF` / `TYRE_SLIP_FFB ON`; `STATUS` reports `tyre_slip_ffb`. `FFB TYRE EVENT` logs each generated pulse with its classifier evidence. The understeer estimate remains diagnostic-only and does not generate force.
+
+The extended diagnostic capture showed no longitudinal-slip candidates on the user's deliberately aggressive asphalt driving, while the candidates in that capture occurred on snow. This supports an initial functional implementation but does not prove a direct physical slip measurement: SCS does not expose tire slip ratio or tire force here, wheel-slot roles remain unmapped, and snow may alter effective rolling radius. The initial pulse is therefore deliberately moderate. Validate wheelspin under controlled acceleration and braking lock on a low-grip surface in ETS2 before considering the effect fully validated; ATS remains outside this test.
 ### Dynamic road-surface catalog
 
 The telemetry plugin does not contain a hard-coded list of surface types. On every game session, it receives the SCS `substances` configuration and sends the indexed identifiers to FreeTheWheel over the existing telemetry IPC connection. ETS2 and ATS provide their own catalog; a later game update can add, remove, or reorder entries without requiring a source-code table update.
