@@ -16,7 +16,9 @@
 #include <cmath>
 #include <algorithm>
 #include <chrono>
+#include <thread>
 #include <vector>
+#include <utility>
 #include <new>
 #include <sys/time.h>
 
@@ -71,6 +73,10 @@ static TelemetrySample latestTelemetrySample;
 static std::chrono::steady_clock::time_point lastTelemetryAccepted{};
 static bool telemetrySequenceValid = false;
 static uint32_t lastTelemetrySequence = 0;
+static std::vector<std::string> substanceCatalog;
+
+// Resolved against the active game-session substances catalog.
+static std::string substanceName(uint32_t index);
 
 // Previous accepted SCS motion sample, used only for diagnostic derivatives.
 static bool diagnosticMotionPreviousValid = false;
@@ -92,6 +98,16 @@ static double steeringPrevious = 0.0;
 // Wheel order is not assumed; the strongest indexed deflection change
 // triggers a short, alternating tactile pulse.
 static bool suspensionFFBEnabled = true;
+static bool surfaceFFBEnabled = true;
+static double surfaceTextureTarget = 0.0;
+static double surfaceTextureFrequency = 28.0;
+static bool surfaceRumbleStripe = false;
+static double surfaceTextureEnvelope = 0.0;
+static double surfaceTexturePhase = 0.0;
+static double surfaceTextureOutput = 0.0;
+static uint64_t telemetryOutputReports = 0;
+static uint64_t telemetryOutputSuccesses = 0;
+static uint64_t telemetryNeutralReports = 0;
 static double previousWheelSuspension[16] = {};
 static bool previousWheelSuspensionValid[16] = {};
 static bool previousWheelGround[16] = {};
@@ -155,8 +171,29 @@ static void resetTelemetryFilterLocked()
     filteredForce = 0.0;
     telemetryFilterInitialized = false;
     previousTelemetryTime = std::chrono::steady_clock::time_point{};
+    surfaceTextureTarget = 0.0;
+    surfaceTextureEnvelope = 0.0;
+    surfaceTextureOutput = 0.0;
+    surfaceTexturePhase = 0.0;
+    surfaceRumbleStripe = false;
     resetMotionDiagnostic();
     resetSuspensionEffectLocked();
+}
+
+static double surfaceTextureAmplitude(const std::string &surface)
+{
+    if (surface == "road") return 0.003;
+    if (surface == "road_smooth") return 0.002;
+    if (surface == "concrete") return 0.005;
+    if (surface == "road_coarse") return 0.018;
+    if (surface == "dirt") return 0.012;
+    if (surface == "road_dirt") return 0.014;
+    if (surface == "gravel") return 0.025;
+    if (surface == "grass") return 0.010;
+    if (surface == "snow" || surface == "road_snow") return 0.006;
+    if (surface == "ice") return 0.002;
+    if (surface == "rumble_stripe") return 0.035;
+    return 0.0;
 }
 
 static IOReturn neutralizeTelemetryEffectLocked()
@@ -176,9 +213,6 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     static auto diagnosticWindowStart = std::chrono::steady_clock::time_point{};
     static uint64_t diagnosticSamples = 0;
     static uint64_t diagnosticZeroSamples = 0;
-    static uint64_t diagnosticForceReports = 0;
-    static uint64_t diagnosticForceSuccesses = 0;
-    static uint64_t diagnosticNeutralReports = 0;
     static uint64_t diagnosticSuspensionEvents = 0;
     static IOReturn diagnosticLastResult = kIOReturnSuccess;
 
@@ -360,6 +394,24 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         -speedGain * (springComponent + dampingComponent),
         -kMaxAutoGain, kMaxAutoGain);
 
+    // Select the strongest grounded, known surface across active wheel slots.
+    // Classification uses the current session's resolved IDs, never numeric indices.
+    double nextSurfaceTextureTarget = 0.0;
+    bool nextSurfaceRumbleStripe = false;
+    for (const auto &wheel : sample.wheels) {
+        if (!wheel.onGround || wheel.substance == UINT32_MAX) continue;
+        const std::string surface = substanceName(wheel.substance);
+        const double amplitude = surfaceTextureAmplitude(surface);
+        if (amplitude > nextSurfaceTextureTarget) {
+            nextSurfaceTextureTarget = amplitude;
+            nextSurfaceRumbleStripe = surface == "rumble_stripe";
+        }
+    }
+    surfaceTextureTarget = surfaceFFBEnabled && speed >= 2.0
+        ? nextSurfaceTextureTarget : 0.0;
+    surfaceRumbleStripe = surfaceFFBEnabled && speed >= 2.0 && nextSurfaceRumbleStripe;
+    surfaceTextureFrequency = std::clamp(24.0 + speed * 0.45, 24.0, 38.0);
+
     // Estimate per-wheel suspension velocity from successive protocol-v3
     // samples. Keep wheel-ground state across airborne samples so a landing
     // can produce a separate, bounded impact pulse.
@@ -473,46 +525,10 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     ++diagnosticSamples;
     if (force == 0) ++diagnosticZeroSamples;
 
+    // HID reports are emitted by the independent 100 Hz output worker.
+    // Telemetry callbacks update only the spring, suspension and surface targets.
     IOReturn result = kIOReturnSuccess;
-    // Diagnostic-only mode still computes and logs the candidate force, but
-    // deliberately skips every HID output operation.
-    if (!telemetryDiagnosticOnly) {
-        if (force == 0) {
-            if (telemetryOutputActive) {
-                result = neutralizeTelemetryEffectLocked();
-                ++diagnosticNeutralReports;
-                diagnosticLastResult = result;
-            }
-        } else {
-            if (!IsNativeDFGTAvailable()) {
-                result = kIOReturnNoDevice;
-            } else if (!ffbSessionOpen) {
-                result = OpenNativeDFGTDeviceShared();
-                if (result == kIOReturnSuccess) ffbSessionOpen = true;
-            }
-            if (result == kIOReturnSuccess) {
-                const UInt8 report[7] = {
-                    0x11, 0x08, static_cast<UInt8>(0x80 + force), 0x80, 0, 0, 0
-                };
-                ++diagnosticForceReports;
-                result = SendNativeDFGTOutputReport(report, 7);
-                diagnosticLastResult = result;
-                if (result == kIOReturnSuccess) {
-                    ++diagnosticForceSuccesses;
-                    ffbActive = telemetryOutputActive = true;
-                }
-            }
-        }
-    }
-
     diagnosticLastResult = result;
-    if (result != kIOReturnSuccess) {
-        fprintf(stderr, "FFB IPC: automatic output failed (%08x); disabling.\n",
-                static_cast<unsigned int>(result));
-        (void)sendStopLocked();
-        telemetryFFBEnabled = false;
-        resetTelemetryFilterLocked();
-    }
 
     if (telemetryDiagnosticOnly) {
         const double linearAccelerationNorm = std::sqrt(
@@ -588,6 +604,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 "steer_in=%.4f steer_rate_per_s=%.4f speed_gain=%.4f "
                 "spring_component=%.4f damping_component=%.4f "
                 "spring_target_norm=%.4f suspension_enabled=%d suspension_wheels=%zu "
+                "surface_enabled=%d surface_target_norm=%.4f surface_hz=%.1f surface_rumble=%d "
                 "suspension_peak_rate_mps=%.3f suspension_rate_threshold_mps=%.3f "
                 "suspension_corroborating_wheels=%zu suspension_contact=%d "
                 "suspension_pulse_norm=%.4f suspension_events=%llu "
@@ -623,20 +640,23 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 sample.steering, steeringRate, speedGain,
                 springComponent, dampingComponent,
                 springTarget, suspensionFFBEnabled ? 1 : 0,
-                suspensionWheelCount, suspensionPeakRate,
+                suspensionWheelCount,
+                surfaceFFBEnabled ? 1 : 0, surfaceTextureTarget,
+                surfaceTextureFrequency, surfaceRumbleStripe ? 1 : 0,
+                suspensionPeakRate,
                 suspensionRateThreshold, suspensionCorroboratingWheels,
                 suspensionContactImpact ? 1 : 0, suspensionPulse,
                 static_cast<unsigned long long>(diagnosticSuspensionEvents),
                 target, filteredForce, force,
                 static_cast<unsigned long long>(diagnosticSamples),
                 static_cast<unsigned long long>(diagnosticZeroSamples),
-                static_cast<unsigned long long>(diagnosticForceReports),
-                static_cast<unsigned long long>(diagnosticForceSuccesses),
-                static_cast<unsigned long long>(diagnosticNeutralReports),
+                static_cast<unsigned long long>(telemetryOutputReports),
+                static_cast<unsigned long long>(telemetryOutputSuccesses),
+                static_cast<unsigned long long>(telemetryNeutralReports),
                 static_cast<unsigned int>(diagnosticLastResult));
         diagnosticSamples = diagnosticZeroSamples = 0;
-        diagnosticForceReports = diagnosticForceSuccesses = 0;
-        diagnosticNeutralReports = 0;
+        telemetryOutputReports = telemetryOutputSuccesses = 0;
+        telemetryNeutralReports = 0;
         diagnosticSuspensionEvents = 0;
         diagnosticLastResult = kIOReturnSuccess;
         diagnosticWindowStart = diagnosticNow;
@@ -646,17 +666,121 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         fprintf(stderr, "FFB WHEEL DIAG:");
         for (size_t i = 0; i < 16; ++i) {
             const auto &wheel = sample.wheels[i];
+            const std::string surface = substanceName(wheel.substance);
             fprintf(stderr,
                     " w%02zu{steer=%.5frot/%.1fdeg,omega=%.5frps/%.1frpm,"
-                    "ground=%u,susp=%.4fm,substance=%u}",
+                    "ground=%u,susp=%.4fm,substance=%u:%s}",
                     i, wheel.steering, wheel.steering * 360.0,
                     wheel.angularVelocity, wheel.angularVelocity * 60.0,
                     wheel.onGround ? 1U : 0U, wheel.suspension,
-                    static_cast<unsigned int>(wheel.substance));
+                    static_cast<unsigned int>(wheel.substance),
+                    surface.empty() ? "unknown" : surface.c_str());
         }
         fprintf(stderr, "\n");
     }
     pthread_mutex_unlock(&ffbMutex);
+}
+
+static void *telemetryOutputMain(void *)
+{
+    using clock = std::chrono::steady_clock;
+    auto previousTick = clock::now();
+
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const auto now = clock::now();
+        double dt = std::chrono::duration<double>(now - previousTick).count();
+        previousTick = now;
+        dt = std::clamp(dt, 0.001, 0.050);
+
+        pthread_mutex_lock(&telemetryMutex);
+        const bool fresh = telemetrySampleValid &&
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - lastTelemetryAccepted).count() <= kTelemetryTimeoutMs;
+        pthread_mutex_unlock(&telemetryMutex);
+
+        pthread_mutex_lock(&ffbMutex);
+        if (!telemetryFFBEnabled || telemetryDiagnosticOnly || !fresh) {
+            if (telemetryOutputActive) {
+                const IOReturn stopResult = neutralizeTelemetryEffectLocked();
+                if (stopResult != kIOReturnSuccess) (void)sendStopLocked();
+            }
+            surfaceTextureEnvelope = 0.0;
+            surfaceTextureOutput = 0.0;
+            pthread_mutex_unlock(&ffbMutex);
+            continue;
+        }
+
+        const double tau = surfaceTextureTarget > surfaceTextureEnvelope
+            ? 0.035 : 0.120;
+        const double alpha = 1.0 - std::exp(-dt / tau);
+        surfaceTextureEnvelope +=
+            (surfaceTextureTarget - surfaceTextureEnvelope) * alpha;
+
+        double texture = 0.0;
+        if (surfaceFFBEnabled && surfaceTextureEnvelope > 0.0001) {
+            constexpr double kTwoPi = 6.28318530717958647692;
+            surfaceTexturePhase += kTwoPi * surfaceTextureFrequency * dt;
+            if (surfaceTexturePhase >= kTwoPi)
+                surfaceTexturePhase = std::fmod(surfaceTexturePhase, kTwoPi);
+            double modulation = 1.0;
+            if (surfaceRumbleStripe) {
+                modulation = 0.55 + 0.45 * std::sin(
+                    surfaceTexturePhase * (6.0 / surfaceTextureFrequency));
+            }
+            texture = surfaceTextureEnvelope * modulation *
+                std::sin(surfaceTexturePhase);
+        } else {
+            surfaceTexturePhase = 0.0;
+        }
+        surfaceTextureOutput = texture;
+
+        constexpr double kMaxAutoGain = 0.70;
+        const double target = std::clamp(
+            filteredForce + (suspensionFFBEnabled ? suspensionPulse : 0.0) +
+                surfaceTextureOutput,
+            -kMaxAutoGain, kMaxAutoGain);
+        const int force = std::clamp(
+            static_cast<int>(std::lround(target * kMaxAutoForce)),
+            -kMaxAutoForce, kMaxAutoForce);
+
+        IOReturn result = kIOReturnSuccess;
+        if (force == 0) {
+            if (telemetryOutputActive) {
+                ++telemetryNeutralReports;
+                result = neutralizeTelemetryEffectLocked();
+            }
+        } else {
+            if (!IsNativeDFGTAvailable()) {
+                result = kIOReturnNoDevice;
+            } else if (!ffbSessionOpen) {
+                result = OpenNativeDFGTDeviceShared();
+                if (result == kIOReturnSuccess) ffbSessionOpen = true;
+            }
+            if (result == kIOReturnSuccess) {
+                const UInt8 report[7] = {
+                    0x11, 0x08, static_cast<UInt8>(0x80 + force), 0x80, 0, 0, 0
+                };
+                ++telemetryOutputReports;
+                result = SendNativeDFGTOutputReport(report, 7);
+                if (result == kIOReturnSuccess) {
+                    ++telemetryOutputSuccesses;
+                    ffbActive = telemetryOutputActive = true;
+                }
+            }
+        }
+
+        if (result != kIOReturnSuccess) {
+            fprintf(stderr,
+                    "FFB IPC: automatic output worker failed (%08x); disabling.\n",
+                    static_cast<unsigned int>(result));
+            (void)sendStopLocked();
+            telemetryFFBEnabled = false;
+            resetTelemetryFilterLocked();
+        }
+        pthread_mutex_unlock(&ffbMutex);
+    }
+    return nullptr;
 }
 
 static void *watchdogMain(void *)
@@ -861,6 +985,104 @@ static std::vector<std::string> splitFields(const char *line)
     return fields;
 }
 
+
+struct PendingSubstanceCatalog {
+    bool active = false;
+    size_t entries = 0;
+    std::vector<std::pair<uint32_t, std::string>> values;
+};
+
+// 0 = unrelated record, 1 = accepted catalog record, -1 = malformed record.
+static int processSubstanceCatalogRecord(
+    const char *line, PendingSubstanceCatalog *pending)
+{
+    if (!line || !pending) return -1;
+    const auto fields = splitFields(line);
+    if (fields.empty() ||
+        (fields[0] != "SUBSTANCES" && fields[0] != "SUBSTANCE")) return 0;
+
+    if (fields.size() == 3 && fields[0] == "SUBSTANCES" &&
+        fields[1] == "3" && fields[2] == "BEGIN") {
+        pending->active = true;
+        pending->entries = 0;
+        pending->values.clear();
+        return 1;
+    }
+
+    if (fields.size() == 4 && fields[0] == "SUBSTANCE" &&
+        fields[1] == "3" && pending->active) {
+        uint64_t index = 0;
+        if (pending->values.size() >= 4096 ||
+            !parseUnsigned(fields[2].c_str(), 4095, &index) ||
+            fields[3].empty() || fields[3].size() > 256 ||
+            (fields[3].size() % 2) != 0) return -1;
+
+        std::string decoded;
+        decoded.reserve(fields[3].size() / 2);
+        auto hexValue = [](char ch) -> int {
+            if (ch >= '0' && ch <= '9') return ch - '0';
+            if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+            if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+            return -1;
+        };
+        for (size_t i = 0; i < fields[3].size(); i += 2) {
+            const int high = hexValue(fields[3][i]);
+            const int low = hexValue(fields[3][i + 1]);
+            if (high < 0 || low < 0) return -1;
+            const unsigned char value =
+                static_cast<unsigned char>((high << 4) | low);
+            if (value < 0x21 || value == 0x7f) return -1;
+            decoded.push_back(static_cast<char>(value));
+        }
+        for (const auto &entry : pending->values) {
+            if (entry.first == static_cast<uint32_t>(index)) return -1;
+        }
+        pending->values.emplace_back(static_cast<uint32_t>(index),
+                                     std::move(decoded));
+        ++pending->entries;
+        return 1;
+    }
+
+    if (fields.size() == 4 && fields[0] == "SUBSTANCES" &&
+        fields[1] == "3" && fields[2] == "END" && pending->active) {
+        uint64_t declared = 0;
+        if (!parseUnsigned(fields[3].c_str(), 4096, &declared) ||
+            declared != pending->entries) return -1;
+
+        uint32_t maxIndex = 0;
+        for (const auto &entry : pending->values)
+            maxIndex = std::max(maxIndex, entry.first);
+        std::vector<std::string> committed = pending->values.empty()
+            ? std::vector<std::string>{}
+            : std::vector<std::string>(static_cast<size_t>(maxIndex) + 1);
+        for (const auto &entry : pending->values)
+            committed[entry.first] = entry.second;
+
+        pthread_mutex_lock(&telemetryMutex);
+        substanceCatalog = std::move(committed);
+        pthread_mutex_unlock(&telemetryMutex);
+
+        fprintf(stderr,
+                "FFB IPC: committed dynamic substances catalog (%zu entries, max index %u).\n",
+                pending->entries, maxIndex);
+        pending->active = false;
+        pending->entries = 0;
+        pending->values.clear();
+        return 1;
+    }
+
+    return -1;
+}
+
+static std::string substanceName(uint32_t index)
+{
+    pthread_mutex_lock(&telemetryMutex);
+    std::string name = index < substanceCatalog.size()
+        ? substanceCatalog[index] : std::string{};
+    pthread_mutex_unlock(&telemetryMutex);
+    return name;
+}
+
 static bool parseHello(const char *line, const char **game)
 {
     const auto fields = splitFields(line);
@@ -1040,6 +1262,7 @@ static bool registerTelemetryClient(int fd)
     telemetryClientFD = fd;
     telemetrySampleValid = false;
     telemetrySequenceValid = false;
+    substanceCatalog.clear();
     lastTelemetryAccepted = std::chrono::steady_clock::now();
     pthread_mutex_unlock(&telemetryMutex);
 
@@ -1071,14 +1294,15 @@ static bool handleLegacyCommand(int fd, const char *request)
         const bool deviceOpen = IsNativeDFGTDeviceOpen();
         const bool active = ffbActive;
         snprintf(status, sizeof(status),
-                 "STATUS device=DFGT pid=C29A manager_open=%s manager_result=%08x device_ref=%s device_open=%s ffb=%s limit=%d auto_ffb=%s suspension_ffb=%s\n",
+                 "STATUS device=DFGT pid=C29A manager_open=%s manager_result=%08x device_ref=%s device_open=%s ffb=%s limit=%d auto_ffb=%s suspension_ffb=%s surface_ffb=%s\n",
                  IsHIDManagerOpen() ? "yes" : "no",
                  static_cast<unsigned int>(HIDManagerOpenResult()),
                  deviceAvailable ? "retained" : "unavailable",
                  deviceOpen ? "yes" : "no",
                  active ? "active" : "stopped", kMaxForce,
                  telemetryDiagnosticOnly ? "diagnostic" : (telemetryFFBEnabled ? "enabled" : "disabled"),
-                 suspensionFFBEnabled ? "enabled" : "disabled");
+                 suspensionFFBEnabled ? "enabled" : "disabled",
+                 surfaceFFBEnabled ? "enabled" : "disabled");
         pthread_mutex_unlock(&ffbMutex);
 
         pthread_mutex_lock(&telemetryMutex);
@@ -1150,6 +1374,20 @@ static bool handleLegacyCommand(int fd, const char *request)
         } else {
             handleForce(fd, force);
         }
+    } else if (strcmp(request, "SURFACE_FFB ON") == 0 ||
+               strcmp(request, "SURFACE_FFB OFF") == 0) {
+        const bool enable = strcmp(request, "SURFACE_FFB ON") == 0;
+        pthread_mutex_lock(&ffbMutex);
+        surfaceFFBEnabled = enable;
+        surfaceTextureTarget = 0.0;
+        surfaceTextureEnvelope = 0.0;
+        surfaceTextureOutput = 0.0;
+        surfaceTexturePhase = 0.0;
+        surfaceRumbleStripe = false;
+        pthread_mutex_unlock(&ffbMutex);
+        replyLine(fd, enable
+            ? "SURFACE_FFB enabled=yes\n"
+            : "SURFACE_FFB enabled=no\n");
     } else if (strcmp(request, "SUSPENSION_FFB ON") == 0 ||
                strcmp(request, "SUSPENSION_FFB OFF") == 0) {
         const bool enable = strcmp(request, "SUSPENSION_FFB ON") == 0;
@@ -1210,6 +1448,7 @@ static void *clientMain(void *argument)
     bool telemetryMode = false;
     bool firstLine = true;
     bool done = false;
+    PendingSubstanceCatalog pendingSubstances;
 
     while (!done) {
         char input[512];
@@ -1283,7 +1522,16 @@ static void *clientMain(void *argument)
                         done = true;
                     }
                 } else if (telemetryMode) {
-                    if (strcmp(line, "STOP") == 0) {
+                    const int catalogResult =
+                        processSubstanceCatalogRecord(line, &pendingSubstances);
+                    if (catalogResult < 0) {
+                        pendingSubstances.active = false;
+                        pendingSubstances.entries = 0;
+                        pendingSubstances.values.clear();
+                        fprintf(stderr, "FFB IPC: rejected malformed substances catalog update.\n");
+                    } else if (catalogResult > 0) {
+                        // Catalog records are control-plane updates, not samples.
+                    } else if (strcmp(line, "STOP") == 0) {
                         IOReturn stopResult = stopTelemetryOutput();
                         char response[96];
                         snprintf(response, sizeof(response), "STOP result=%08x\n",
@@ -1328,6 +1576,8 @@ static void *clientMain(void *argument)
                 strcmp(line, "AUTO_FFB OFF") == 0 ||
                 strcmp(line, "SUSPENSION_FFB ON") == 0 ||
                 strcmp(line, "SUSPENSION_FFB OFF") == 0 ||
+                strcmp(line, "SURFACE_FFB ON") == 0 ||
+                strcmp(line, "SURFACE_FFB OFF") == 0 ||
                 strcmp(line, "SHARED_PROBE") == 0 ||
                 strcmp(line, "PROBE") == 0 ||
                 strcmp(line, "STOP") == 0 ||
@@ -1428,6 +1678,14 @@ bool StartFFBIPCServer(bool diagnosticOnly)
     pthread_detach(thread);
 
     pthread_t watchdog;
+    pthread_t outputWorker;
+    result = pthread_create(&outputWorker, nullptr, telemetryOutputMain, nullptr);
+    if (result != 0) {
+        fprintf(stderr, "FFB IPC: output worker thread failed (%d).\n", result);
+        return false;
+    }
+    pthread_detach(outputWorker);
+
     result = pthread_create(&watchdog, nullptr, watchdogMain, nullptr);
     if (result != 0) {
         fprintf(stderr, "FFB IPC: watchdog thread failed (%d).\n", result);

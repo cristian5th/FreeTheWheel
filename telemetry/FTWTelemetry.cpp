@@ -20,6 +20,9 @@
 
 namespace {
 
+constexpr char kSubstancesConfigurationId[] = "substances";
+constexpr char kConfigurationAttributeId[] = "id";
+
 scs_log_t g_log = nullptr;
 const char *g_game_name = "SCS";
 float g_speed_mps = 0.0f;
@@ -408,6 +411,110 @@ bool register_wheel_channels(const scs_telemetry_init_params_v101_t *init,
     return all_registered;
 }
 
+bool encode_substance_id(const char *id, char *encoded, size_t capacity)
+{
+    if (!id || !*id || !encoded || capacity < 3) return false;
+
+    static constexpr char hex[] = "0123456789ABCDEF";
+    size_t used = 0;
+    for (const unsigned char *p =
+             reinterpret_cast<const unsigned char *>(id); *p; ++p) {
+        // IDs are identifiers, not free-form text. Reject whitespace and
+        // control bytes while preserving UTF-8 bytes through hex encoding.
+        if (*p < 0x21 || *p == 0x7f || used + 2 >= capacity) return false;
+        encoded[used++] = hex[*p >> 4];
+        encoded[used++] = hex[*p & 0x0f];
+    }
+    encoded[used] = '\0';
+    return used > 0;
+}
+
+void send_substance_configuration(const scs_telemetry_configuration_t *configuration)
+{
+    if (!configuration || g_ipc_fd < 0) return;
+
+    if (!send_record("SUBSTANCES 3 BEGIN\n")) return;
+
+    unsigned int entries = 0;
+    for (const scs_named_value_t *current = configuration->attributes;
+         current && current->name; ++current) {
+        if (std::strcmp(current->name, kConfigurationAttributeId) != 0 ||
+            current->index == SCS_U32_NIL ||
+            current->value.type != SCS_VALUE_TYPE_string ||
+            !current->value.value_string.value) {
+            continue;
+        }
+
+        char encoded[257];
+        if (!encode_substance_id(current->value.value_string.value,
+                                 encoded, sizeof(encoded))) {
+            log_game_message(SCS_LOG_TYPE_warning,
+                             "skipped invalid or overlong substance identifier");
+            continue;
+        }
+
+        char record[320];
+        std::snprintf(record, sizeof(record), "SUBSTANCE 3 %u %s\n",
+                      static_cast<unsigned int>(current->index), encoded);
+        if (!send_record(record)) return;
+        ++entries;
+    }
+
+    char end_record[96];
+    std::snprintf(end_record, sizeof(end_record),
+                  "SUBSTANCES 3 END %u\n", entries);
+    if (send_record(end_record)) {
+        char summary[128];
+        std::snprintf(summary, sizeof(summary),
+                      "sent dynamic substances catalog entries=%u", entries);
+        log_game_message(SCS_LOG_TYPE_message, summary);
+    }
+}
+
+SCSAPI_VOID on_configuration(const scs_event_t, const void *event_info,
+                            const scs_context_t)
+{
+    if (!event_info) return;
+
+    const auto *configuration =
+        static_cast<const scs_telemetry_configuration_t *>(event_info);
+    if (!configuration->id ||
+        std::strcmp(configuration->id, kSubstancesConfigurationId) != 0) {
+        return;
+    }
+
+    log_game_message(SCS_LOG_TYPE_message, "substances table begin");
+    send_substance_configuration(configuration);
+    unsigned int entries = 0;
+    for (const scs_named_value_t *current = configuration->attributes;
+         current && current->name; ++current) {
+        if (std::strcmp(current->name, kConfigurationAttributeId) != 0 ||
+            current->value.type != SCS_VALUE_TYPE_string ||
+            !current->value.value_string.value) {
+            continue;
+        }
+
+        char line[512];
+        if (current->index == SCS_U32_NIL) {
+            std::snprintf(line, sizeof(line),
+                          "substance index=UNINDEXED id=%s",
+                          current->value.value_string.value);
+        } else {
+            std::snprintf(line, sizeof(line),
+                          "substance index=%u id=%s",
+                          static_cast<unsigned int>(current->index),
+                          current->value.value_string.value);
+        }
+        log_game_message(SCS_LOG_TYPE_message, line);
+        ++entries;
+    }
+
+    char summary[128];
+    std::snprintf(summary, sizeof(summary),
+                  "substances table end entries=%u", entries);
+    log_game_message(SCS_LOG_TYPE_message, summary);
+}
+
 SCSAPI_VOID on_event(const scs_event_t event, const void *, const scs_context_t)
 {
     if (event == SCS_TELEMETRY_EVENT_paused) {
@@ -468,7 +575,9 @@ extern "C" SCSAPI_RESULT scs_telemetry_init(
     const bool events_ok =
         init->register_for_event(SCS_TELEMETRY_EVENT_paused, on_event, nullptr) == SCS_RESULT_ok &&
         init->register_for_event(SCS_TELEMETRY_EVENT_started, on_event, nullptr) == SCS_RESULT_ok &&
-        init->register_for_event(SCS_TELEMETRY_EVENT_frame_end, on_event, nullptr) == SCS_RESULT_ok;
+        init->register_for_event(SCS_TELEMETRY_EVENT_frame_end, on_event, nullptr) == SCS_RESULT_ok &&
+        init->register_for_event(SCS_TELEMETRY_EVENT_configuration,
+                                 on_configuration, nullptr) == SCS_RESULT_ok;
 
     if (!events_ok) {
         log_game_message(SCS_LOG_TYPE_error, "event registration failed");

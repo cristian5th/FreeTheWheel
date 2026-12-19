@@ -1,6 +1,6 @@
 # FreeTheWheel telemetry IPC and force model (design)
 
-Status: initial runtime implementation on `ets2-synthetic-ffb`. Automatic output is disabled by default; enable explicitly with the legacy IPC command `AUTO_FFB ON`.
+Status: runtime implementation on `surface-texture`. Automatic centering starts when a valid telemetry session connects; the independent surface-texture layer is enabled by default and can be disabled with `SURFACE_FFB OFF`.
 
 ## Goals and invariants
 
@@ -92,7 +92,27 @@ The plugin registers these SCS channels:
 
 The diagnostic compares the wrapped frame-to-frame world-heading rate (converted from turns/s to rad/s) with local angular velocity Y (converted from rotations/s to rad/s). The comparison is logged only; it does not affect the force calculation.
 
-These additions provide inputs for later slip, suspension, road-surface and impact estimators. They do not yet generate those effects; the current force calculation remains the existing synthetic centering model.
+These additions feed the current suspension-transient and initial surface-texture estimators. They do not provide measured tire forces or a validated collision model. The initial surface layer is synthesized by the independent HID output worker described below.
+
+
+## Initial surface-texture output
+
+The server resolves each grounded wheel's substance index through the active session catalog. It selects the strongest mapped texture amplitude among grounded wheels; numeric indices and wheel-slot axle ordering are never assumed. The initial mapping is intentionally conservative:
+
+| Substance ID | Normalized amplitude |
+| --- | ---: |
+| `road_smooth`, `ice` | 0.002 |
+| `road` | 0.003 |
+| `concrete` | 0.005 |
+| `snow`, `road_snow` | 0.006 |
+| `grass` | 0.010 |
+| `dirt` | 0.012 |
+| `road_dirt` | 0.014 |
+| `road_coarse` | 0.018 |
+| `gravel` | 0.025 |
+| `rumble_stripe` | 0.035, with 6 Hz amplitude modulation |
+
+Unmapped and uncharacterized IDs produce no texture. Texture is active only above 2 m/s, uses a 24–38 Hz speed-dependent carrier, and fades in/out. It is enabled by default and controlled independently with `SURFACE_FFB ON|OFF`; `STATUS` reports `surface_ffb`. The output worker runs at 100 Hz and mixes texture with the steering spring and suspension pulse under the existing ±0.70 global force cap. It neutralizes output when automatic FFB is disabled or telemetry is stale/paused/stopped. Physical ETS2 validation confirmed perceptibly different surface textures, independence from the centering spring, and a distinct rumble-strip response. The validation capture recorded 55,804 successful HID output reports out of 55,804. The capture included road, concrete, grass, coarse road, snow and rumble strips; dirt and gravel were not encountered and remain unvalidated. These are validated initial amplitudes, not a claim that every catalog substance has been tested.
 
 ## Server timing and fail-safe behavior
 
@@ -148,6 +168,35 @@ For richer effects, register and validate additional SCS channels or events for 
 
 No input/HID discovery, button, pedal, native-mode, or 900-degree configuration code should be changed as part of the telemetry IPC implementation.
 
+
+## Passive surface-substance table capture
+
+The telemetry plugin registers for `SCS_TELEMETRY_EVENT_configuration` during initialization and filters the `substances` configuration. For every `id` attribute it logs the zero-based configuration index and the string substance ID to the game log:
+
+```text
+FreeTheWheel ETS2 telemetry: substances table begin
+FreeTheWheel ETS2 telemetry: substance index=0 id=...
+FreeTheWheel ETS2 telemetry: substances table end entries=...
+```
+
+The index is the same index reported by `truck.wheel.substance`. The table is emitted again whenever SCS sends an updated substances configuration. This is diagnostic capture only: it does not change protocol v3, wheel-force output, or surface classification. Repeat independently in ETS2 and ATS; their substance tables may differ. The SDK's initial configuration event is delivered after successful plugin initialization, so the callback must be registered during `scs_telemetry_init`.
+
+## Dynamic substances catalog IPC
+
+The plugin registers for `SCS_TELEMETRY_EVENT_configuration` during `scs_telemetry_init` and filters the `substances` configuration. The SCS SDK specifies that the initial configuration is delivered after successful initialization and before other callbacks; subsequent configuration changes are delivered through the same event. Each `id` attribute carries a zero-based array index in `scs_named_value_t::index`.
+
+For every substances configuration, the plugin sends a transaction over the already-established telemetry stream:
+
+```text
+SUBSTANCES 3 BEGIN
+SUBSTANCE 3 <index> <hex-encoded-UTF8-id>
+...
+SUBSTANCES 3 END <entry-count>
+```
+
+IDs are hex-encoded byte-for-byte so the stream remains whitespace-delimited ASCII. The server bounds the index and identifier length, rejects invalid encodings and duplicate indices, and verifies the final entry count. It builds a candidate catalog separately and atomically replaces the active catalog only after a valid END record. A malformed update is discarded without interrupting telemetry samples; an incomplete transaction is never committed. An empty complete catalog clears the active catalog. A new telemetry session clears the previous session's catalog before accepting the new game's configuration.
+
+Wheel samples continue to carry the numeric `truck.wheel.substance` index in protocol v3; no fixed surface names are embedded in sample records. FreeTheWheel resolves indices against the current session catalog for diagnostics. Missing or out-of-range entries are reported as `unknown`, never guessed. ETS2 and ATS catalogs are independent and may change with game updates. Catalog metadata does not itself generate force feedback.
 
 ## Passive telemetry validation mode
 
