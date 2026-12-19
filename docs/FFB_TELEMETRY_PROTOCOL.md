@@ -122,7 +122,7 @@ Current trigger and output parameters:
 
 - Trigger at linear-acceleration magnitude >= 4.5 m/s²; re-arm after it falls below 3.0 m/s².
 - No minimum speed gate: a genuine collision can reduce speed almost to zero before the peak acceleration sample is delivered.
-- Corroboration is local velocity-rate magnitude >= 4.0 m/s², a wheel-ground transition, or at least two wheel slots with suspension rate >= 0.22 m/s.
+- Corroboration is a wheel-ground transition or at least two wheel slots with suspension rate >= 0.22 m/s.
 - A latch groups consecutive qualifying samples into one event. A 450 ms cooldown prevents repeated pulses from the same impact.
 - Pulse magnitude is clamped to 0.22–0.42 normalized force, based on acceleration above the trigger threshold. The independent 100 Hz output worker applies a 200 ms exponential decay.
 - The pulse is added after the steering spring filter and mixed with suspension and surface effects under the shared ±0.70 global force limit.
