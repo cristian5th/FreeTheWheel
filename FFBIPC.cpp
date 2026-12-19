@@ -736,7 +736,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         size_t validSlipWheels = 0;
         for (const auto &wheel : sample.wheels) {
             if (!wheel.onGround || std::fabs(wheel.angularVelocity) < 0.05 ||
-                absSpeed < 4.0) continue;
+                absSpeed < 4.0 || std::fabs(sample.steering) > 0.06) continue;
             const double expectedWheelRps = kWheelSpeedPerMps * absSpeed;
             const double slip = std::fabs(wheel.angularVelocity) /
                 expectedWheelRps - 1.0;
@@ -777,7 +777,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                 "understeer=%d understeer_streak=%u "
                 "slip_class=%s wheel_slip_max=%.3f "
                 "overspeed_wheels=%zu underspeed_wheels=%zu "
-                "slip_wheels=%zu speed_rate_mps2=%.3f speed_rate_valid=%d\\n",
+                "slip_wheels=%zu speed_rate_mps2=%.3f speed_rate_valid=%d\n",
                 sample.sequence, absSpeed, corneringSignalValid ? 1 : 0,
                 measuredWheelSteerRad, measuredResponse, expectedResponse,
                 understeerRatio, understeerDetected ? 1 : 0,
@@ -800,7 +800,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
                     i == 0 ? "" : ";", i, wheel.onGround ? 1U : 0U,
                     wheel.steering, wheel.angularVelocity);
         }
-        fprintf(stderr, "\\n");
+        fprintf(stderr, "\n");
     }
 
     const auto diagnosticNow = std::chrono::steady_clock::now();
