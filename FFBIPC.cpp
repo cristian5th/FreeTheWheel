@@ -435,8 +435,9 @@ static void applyTelemetryForce(const TelemetrySample &sample)
     // motorway speed is common and must not be mistaken for a discrete bump.
     // A single wheel needs a strong transient; a smaller event is accepted
     // only when at least two wheel slots corroborate it in the same sample.
-    const double suspensionRateThreshold =
-        std::clamp(0.16 + speed * 0.010, 0.16, 0.42); // m/s
+    const double suspensionRateThreshold = speed < 8.0
+        ? 0.07 + (0.09 * speed / 8.0)
+        : std::clamp(0.16 + speed * 0.010, 0.16, 0.42); // m/s
     const double suspensionCorroborationThreshold =
         suspensionRateThreshold * 0.60;
     // Classify collisions primarily from linear acceleration. Require an
@@ -461,7 +462,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
 
     constexpr double kSuspensionPulseDecaySeconds = 0.16;
     constexpr double kSuspensionCooldownSeconds = 0.12;
-    constexpr double kMaxSuspensionPulse = 0.18;
+    constexpr double kMaxSuspensionPulse = 0.24;
     double suspensionPeakRate = 0.0;
     size_t suspensionWheelCount = 0;
     size_t suspensionCorroboratingWheels = 0;
@@ -519,8 +520,8 @@ static void applyTelemetryForce(const TelemetrySample &sample)
             const double rateExcess = std::max(
                 0.0, suspensionPeakRate - suspensionRateThreshold);
             const double ratePulse = std::clamp(
-                0.06 + rateExcess * 0.45,
-                0.06, kMaxSuspensionPulse);
+                0.09 + rateExcess * 0.45,
+                0.09, kMaxSuspensionPulse);
             // A wheel regaining ground contact is a discrete landing cue.
             // Keep it bounded and at least as strong as a small rate transient.
             const double pulseMagnitude = suspensionContactImpact
