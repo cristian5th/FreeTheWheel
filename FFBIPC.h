@@ -6,7 +6,7 @@
 // Legacy one-shot commands (newline optional):
 //   PING, STATUS, SHARED_PROBE, PROBE, FORCE <signed-intensity -127..127>,
 //   AUTO_FFB ON|OFF, SUSPENSION_FFB ON|OFF, SURFACE_FFB ON|OFF,
-//   COLLISION_FFB ON|OFF, STOP
+//   COLLISION_FFB ON|OFF, TYRE_SLIP_FFB ON|OFF, STOP
 //
 // Persistent telemetry session (newline-delimited):
 //   HELLO FTW_TELEMETRY 3 <ETS2|ATS>
