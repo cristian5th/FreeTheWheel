@@ -135,8 +135,8 @@ Physical ETS2 testing with the Logitech Driving Force GT confirmed a perceptible
 The longitudinal detector runs in both normal gameplay and passive diagnostic mode. It compares grounded wheel angular speed with vehicle speed using the empirical straight-asphalt calibration of 0.3147 wheel rotations/s per m/s. It only evaluates samples above 4 m/s with steering input within ±0.06, at least two valid grounded wheel channels, and a 30–250 ms interval between consecutive near-straight samples. A wheel-speed deviation of at least 12% is required on two or more channels, or one channel must exceed the 22% extreme threshold. The vehicle speed derivative must independently exceed +0.40 m/s² for wheelspin or fall below -0.40 m/s² for braking lock.
 
 The force effect requires two consecutive candidate telemetry samples and is disabled in diagnostic-only mode. It is intentionally a short tactile cue rather than a continuous force:
-- Wheelspin: 28 Hz carrier, 0.075 normalized envelope.
-- Braking lock: 21 Hz carrier, 0.090 normalized envelope.
+- Wheelspin: 28 Hz carrier, 0.16 normalized envelope.
+- Braking lock: 21 Hz carrier, 0.18 normalized envelope.
 - Exponential envelope decay: 220 ms; minimum retrigger interval: 320 ms.
 - The independent 100 Hz output worker synthesizes the carrier; the telemetry callback only triggers and bounds its envelope.
 - The effect is mixed with centering, suspension, collision and surface effects under the shared ±0.70 normalized output cap.
