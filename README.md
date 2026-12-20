@@ -87,11 +87,11 @@ This model has been physically tested with the Driving Force GT in ETS2. The ste
 
 The suspension effect estimates per-wheel deflection rate from consecutive protocol-v3 samples and also detects a wheel regaining ground contact after an airborne sample. It uses the strongest indexed wheel signal; wheel order and axle identity are not assumed.
 
-- Deflection-rate threshold rises with road speed: 0.16 m/s at low speed, increasing by 0.010 m/s per m/s of vehicle speed, capped at 0.42 m/s.
+- Deflection-rate threshold is more sensitive below 8 m/s: it rises linearly from 0.07 m/s at standstill to 0.16 m/s at 8 m/s. Above 8 m/s, the previous speed-adaptive threshold remains unchanged (0.16 m/s plus 0.010 m/s per m/s, capped at 0.42 m/s).
 - A strong single-wheel transient can trigger alone; a smaller transient must be corroborated by at least two wheel slots (each at 60% of the current threshold).
 - Minimum vehicle speed: 1.0 m/s.
 - Trigger cooldown: 120 ms; pulse decay time constant: 160 ms.
-- Rate-derived pulse: 0.06–0.18 normalized force, scaled from the amount above the adaptive threshold. A detected landing produces a bounded pulse of at least 0.10.
+- Rate-derived pulse: 0.09–0.24 normalized force, scaled from the amount above the adaptive threshold. A detected landing produces a bounded pulse of at least 0.10.
 - The steering spring retains its original slew limiter and coefficients. The suspension pulse is mixed after the spring filter so a short transient is not smoothed away; the combined output remains clamped to the existing ±0.70 automatic-force budget.
 - It is enabled by default. Use `SUSPENSION_FFB OFF` to isolate the original centering feel, or `SUSPENSION_FFB ON` to re-enable it. `STATUS` reports its state.
 - Diagnostics separate spring target, wheel count, peak suspension rate, ground-contact transition, suspension pulse, combined target and final force command.
