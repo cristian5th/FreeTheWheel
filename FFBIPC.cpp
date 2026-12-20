@@ -511,7 +511,7 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         tyreSlipCooldownElapsed &&
         (tractionSlipStreak >= 2 || brakingLockStreak >= 2)) {
         const bool traction = tractionSlipStreak >= 2;
-        tyreSlipEnvelope = traction ? 0.075 : 0.090;
+        tyreSlipEnvelope = traction ? 0.16 : 0.18;
         tyreSlipFrequency = traction ? 28.0 : 21.0;
         tyreSlipPhase = 0.0;
         tyreSlipLastTrigger = now;
