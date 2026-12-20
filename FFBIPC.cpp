@@ -108,7 +108,7 @@ static std::chrono::steady_clock::time_point collisionLastTrigger{};
 static bool tyreSlipFFBEnabled = true;
 static double tyreSlipEnvelope = 0.0;
 static double tyreSlipPhase = 0.0;
-static double tyreSlipFrequency = 26.0;
+static double tyreSlipFrequency = 20.0;
 static unsigned tractionSlipStreak = 0;
 static unsigned brakingLockStreak = 0;
 static bool tyreSlipLastTriggerValid = false;
@@ -197,7 +197,7 @@ static void resetTyreSlipEffectLocked()
 {
     tyreSlipEnvelope = 0.0;
     tyreSlipPhase = 0.0;
-    tyreSlipFrequency = 26.0;
+    tyreSlipFrequency = 20.0;
     tractionSlipStreak = 0;
     brakingLockStreak = 0;
     tyreSlipLastTriggerValid = false;
@@ -511,8 +511,8 @@ static void applyTelemetryForce(const TelemetrySample &sample)
         tyreSlipCooldownElapsed &&
         (tractionSlipStreak >= 2 || brakingLockStreak >= 2)) {
         const bool traction = tractionSlipStreak >= 2;
-        tyreSlipEnvelope = traction ? 0.16 : 0.18;
-        tyreSlipFrequency = traction ? 28.0 : 21.0;
+        tyreSlipEnvelope = traction ? 0.20 : 0.18;
+        tyreSlipFrequency = traction ? 20.0 : 21.0;
         tyreSlipPhase = 0.0;
         tyreSlipLastTrigger = now;
         tyreSlipLastTriggerValid = true;
